@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+.Python
+env/
+venv/
+.venv/
+
+# Личные данные
+.env
+.env.local
+*.session
+sessions/
+
+# Логи
+*.log
+lumy_memory/
+dialogs.jsonl
+
+# IDE
+.vscode/
+.idea/
+*.swp
