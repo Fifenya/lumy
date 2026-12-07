@@ -49,6 +49,7 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -522,8 +523,23 @@ private fun StatRow(label: String, value: String, accent: Boolean = false) {
 }
 
 @Composable
-private fun PulseDot(color: Color, size: androidx.compose.ui.unit.Dp) {
-    // ... (реализация пульсирующей точки)
+private fun PulseDot(color: Color = LumyColors.AccentEnd, size: Dp = 6.dp) {
+    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "pulse")
+    val alpha by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.35f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(900),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+        ),
+        label = "alpha"
+    )
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .background(color.copy(alpha = alpha))
+    )
 }
 
 @Composable
