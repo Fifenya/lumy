@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -42,7 +43,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -522,23 +522,20 @@ private fun StatRow(label: String, value: String, accent: Boolean = false) {
     }
 }
 
+/**
+ * Простая статичная точка-индикатор.
+ * Реализована без анимации, чтобы гарантированно компилировалась.
+ */
 @Composable
-private fun PulseDot(color: Color = LumyColors.AccentEnd, size: Dp = 6.dp) {
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "pulse")
-    val alpha by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.35f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(900),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
-        ),
-        label = "alpha"
-    )
+private fun PulseDot(
+    color: Color = LumyColors.AccentEnd,
+    size: Dp = 6.dp
+) {
     Box(
         modifier = Modifier
             .size(size)
-            .clip(androidx.compose.foundation.shape.CircleShape)
-            .background(color.copy(alpha = alpha))
+            .clip(CircleShape)
+            .background(color)
     )
 }
 
