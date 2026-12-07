@@ -522,10 +522,6 @@ private fun StatRow(label: String, value: String, accent: Boolean = false) {
     }
 }
 
-/**
- * Простая статичная точка-индикатор.
- * Реализована без анимации, чтобы гарантированно компилировалась.
- */
 @Composable
 private fun PulseDot(
     color: Color = LumyColors.AccentEnd,
@@ -547,6 +543,11 @@ private fun LossChart(points: List<Float>, modifier: Modifier = Modifier) {
         fontSize = 9.sp,
         fontFamily = FontFamily.Monospace
     )
+
+    // Выносим @Composable-значения из Canvas в composable-контекст
+    val accentGradient = LumyColors.AccentGradient
+    val accentEnd = LumyColors.AccentEnd
+
     Canvas(modifier = modifier) {
         if (points.size < 2) return@Canvas
         val padLeft = 44f
@@ -594,7 +595,7 @@ private fun LossChart(points: List<Float>, modifier: Modifier = Modifier) {
         }
         drawPath(
             path = path,
-            brush = LumyColors.AccentGradient,
+            brush = accentGradient,
             style = Stroke(width = 2.5f, cap = StrokeCap.Round)
         )
 
@@ -602,7 +603,7 @@ private fun LossChart(points: List<Float>, modifier: Modifier = Modifier) {
         val lx = padLeft + chartW
         val ly = padTop + chartH - ((lastV - minV) / range) * chartH
         drawCircle(
-            color = LumyColors.AccentEnd,
+            color = accentEnd,
             radius = 3.5f,
             center = Offset(lx, ly)
         )
