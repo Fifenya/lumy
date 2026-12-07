@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lumy_bg">#0A0A0F</color>
+    <color name="lumy_panel">#14141C</color>
+    <color name="lumy_text">#E8E8F0</color>
+    <color name="lumy_dim">#6A6A80</color>
+    <color name="lumy_line">#1E1E2A</color>
+    <color name="lumy_accent_start">#7C5CFF</color>
+    <color name="lumy_accent_end">#4ECBFF</color>
+</resources>
