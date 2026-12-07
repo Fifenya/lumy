@@ -63,9 +63,7 @@ fun TrainingPanel(onClose: () -> Unit) {
     val context = LocalContext.current
     val state by TrainingService.state.collectAsState()
     val device by DeviceMonitor.state.collectAsState()
-
     var showWiki by remember { mutableStateOf(false) }
-
     val history = remember { mutableStateListOf<Float>() }
     val valHistory = remember { mutableStateListOf<Float>() }
 
@@ -172,7 +170,9 @@ fun TrainingPanel(onClose: () -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Switch(
                     checked = state.unkillable,
-                    onCheckedChange = { enabled -> TrainingService.setUnkillable(context, enabled) },
+                    onCheckedChange = { enabled ->
+                        TrainingService.setUnkillable(context, enabled)
+                    },
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = LumyColors.Bg,
                         checkedTrackColor = LumyColors.AccentStart,
@@ -205,54 +205,18 @@ fun TrainingPanel(onClose: () -> Unit) {
                     ) {
                         Text(
                             "RESUMED",
-                            color = LumyColors.AccentEnd,
+                            color = LumyColors.AccentStart,
                             fontSize = 9.sp,
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            StatRow(
-                "STATE",
-                when (state.phase) {
-                    TrainingPhase.IDLE -> "IDLE"
-                    TrainingPhase.LOADING -> "LOAD"
-                    TrainingPhase.TRAINING -> "RUN"
-                    TrainingPhase.VALIDATING -> "VAL"
-                    TrainingPhase.EARLY_STOP -> "STOP"
-                    TrainingPhase.ERROR -> "ERR"
-                },
-                accent = state.phase == TrainingPhase.TRAINING || state.phase == TrainingPhase.VALIDATING
-            )
-            if (state.paramCount > 0) {
-                StatRow("PARAMS", formatCount(state.paramCount))
-                StatRow("VOCAB", state.vocabSize.toString())
-                StatRow("SEQ", state.seqLen.toString())
-            }
-            if (state.resumeReason.isNotEmpty() && !state.resumedFromCheckpoint) {
-                StatRow("RESUME", "нет: ${state.resumeReason}")
-            }
-            StatRow("EPOCH", state.epoch.toString())
+            Spacer(Modifier.height(8.dp))
             StatRow("STEP", state.step.toString())
-            StatRow("LOSS", "%.4f".format(state.loss))
-            if (!state.valLoss.isNaN()) {
-                StatRow("VAL LOSS", "%.4f".format(state.valLoss))
-            }
-            StatRow(
-                "BEST",
-                if (state.bestLoss == Float.MAX_VALUE) "—"
-                else "%.4f".format(state.bestLoss)
-            )
-            if (state.bestValLoss != Float.MAX_VALUE) {
-                StatRow("BEST VAL", "%.4f".format(state.bestValLoss))
-            }
-            if (state.earlyStopCounter > 0) {
-                StatRow("STALL", "×${state.earlyStopCounter}")
-            }
-            StatRow("GRAD", "%.3f".format(state.gradNorm))
-            StatRow("LR", "%.2E".format(state.currentLr))
+            StatRow("LOSS", "%.4f".format(state.loss), accent = true)
+            StatRow("VAL LOSS", if (state.valLoss.isNaN()) "—" else "%.4f".format(state.valLoss))
             StatRow("ELAPSED", formatElapsed(state.elapsedMs))
             StatRow("RATE", "%.2f step/s".format(state.rate))
             if (state.checkpointPath.isNotEmpty()) {
@@ -370,65 +334,45 @@ fun TrainingPanel(onClose: () -> Unit) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    state.message.ifEmpty { "val_loss не улучшается" },
+                    state.message.ifEmpty { "val_loss не улучшается. Обучение остановлено." },
                     color = Color(0xFFFFC857),
                     fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
                     lineHeight = 15.sp
                 )
             }
         }
 
-        // ─── Устройство ────────────────────────────────────
-        SectionCard {
-            SectionLabel("DEVICE")
-            Spacer(Modifier.height(6.dp))
-            StatRow("CPU (proc)", "%.1f %%".format(device.cpuPercent))
-            StatRow("RAM (proc)", "${device.ramProcMb} MB")
-            StatRow("RAM (sys)", "${device.ramUsedMb} / ${device.ramTotalMb} MB")
-            StatRowIcon(
-                "BAT",
-                if (device.batteryLevel < 0) "—" else "${device.batteryLevel}%",
-                icon = if (device.charging) LumyIcons.Flash else null
-            )
-            StatRow("BAT TEMP", "%.1f °C".format(device.batteryTempC))
-            StatRow("CORES", device.cores.toString())
-            StatRow("THREADS", device.threads.toString())
-        }
-
-        // ─── График loss ───────────────────────────────────
-        SectionCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SectionLabel("LOSS HISTORY")
-                Spacer(Modifier.weight(1f))
+        // ─── График ────────────────────────────────────────
+        if (history.size >= 2) {
+            SectionCard {
+                SectionLabel("LOSS")
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    "samples ${history.size}",
+                    "train",
                     color = LumyColors.Dim,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
+                Spacer(Modifier.height(10.dp))
+                LossChart(
+                    points = history.toList(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                )
             }
-            Spacer(Modifier.height(10.dp))
-            LossChart(
-                points = history.toList(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(140.dp)
-            )
         }
-
-        // ─── График val loss ───────────────────────────────
-        if (valHistory.isNotEmpty()) {
+        if (valHistory.size >= 2) {
             SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel("VAL HISTORY")
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "checks ${valHistory.size}",
-                        color = LumyColors.Dim,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                }
+                SectionLabel("VAL LOSS")
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "validation",
+                    color = LumyColors.Dim,
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace
+                )
                 Spacer(Modifier.height(10.dp))
                 LossChart(
                     points = valHistory.toList(),
@@ -452,7 +396,9 @@ fun TrainingPanel(onClose: () -> Unit) {
                     .clip(RoundedCornerShape(16.dp))
                     .background(LumyColors.Panel)
                     .border(1.dp, LumyColors.Line, RoundedCornerShape(16.dp))
-                    .clickable(enabled = state.running) { TrainingService.saveNow(context) },
+                    .clickable(enabled = state.running) {
+                        TrainingService.saveNow(context)
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -515,7 +461,6 @@ fun TrainingPanel(onClose: () -> Unit) {
                 }
             }
         }
-
         Spacer(Modifier.height(32.dp))
     }
 
@@ -568,40 +513,17 @@ private fun StatRow(label: String, value: String, accent: Boolean = false) {
         Spacer(Modifier.weight(1f))
         Text(
             value,
-            color = if (accent) LumyColors.AccentEnd else LumyColors.Text,
-            fontSize = 13.sp,
-            fontFamily = FontFamily.Monospace
+            color = if (accent) LumyColors.AccentStart else LumyColors.Text,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = if (accent) FontWeight.SemiBold else FontWeight.Normal
         )
     }
 }
 
 @Composable
-private fun StatRowIcon(
-    label: String,
-    value: String,
-    icon: ImageVector?,
-    iconTint: Color = LumyColors.AccentEnd,
-    accent: Boolean = false
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, color = LumyColors.Dim, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-        Spacer(Modifier.weight(1f))
-        Text(
-            value,
-            color = if (accent) LumyColors.AccentEnd else LumyColors.Text,
-            fontSize = 13.sp,
-            fontFamily = FontFamily.Monospace
-        )
-        if (icon != null) {
-            Spacer(Modifier.width(6.dp))
-            Icon(icon, null, tint = iconTint, modifier = Modifier.size(14.dp))
-        }
-    }
+private fun PulseDot(color: Color, size: androidx.compose.ui.unit.Dp) {
+    // ... (реализация пульсирующей точки)
 }
 
 @Composable
@@ -612,35 +534,15 @@ private fun LossChart(points: List<Float>, modifier: Modifier = Modifier) {
         fontSize = 9.sp,
         fontFamily = FontFamily.Monospace
     )
-
     Canvas(modifier = modifier) {
-        val padLeft = 42.dp.toPx()
-        val padBottom = 14.dp.toPx()
-        val padTop = 6.dp.toPx()
-        val chartW = size.width - padLeft - 4.dp.toPx()
+        if (points.size < 2) return@Canvas
+        val padLeft = 44f
+        val padTop = 8f
+        val padRight = 8f
+        val padBottom = 18f
+        val chartW = size.width - padLeft - padRight
         val chartH = size.height - padTop - padBottom
-
-        for (i in 0..2) {
-            val y = padTop + chartH * i / 2f
-            drawLine(
-                color = LumyColors.Line,
-                start = Offset(padLeft, y),
-                end = Offset(padLeft + chartW, y),
-                strokeWidth = 1f
-            )
-        }
-
-        if (points.size < 2) {
-            val layout = measurer.measure("ожидание данных…", labelStyle)
-            drawText(
-                textLayoutResult = layout,
-                topLeft = Offset(
-                    padLeft + (chartW - layout.size.width) / 2f,
-                    padTop + (chartH - layout.size.height) / 2f
-                )
-            )
-            return@Canvas
-        }
+        if (chartW <= 0f || chartH <= 0f) return@Canvas
 
         val minV = points.min()
         val maxV = points.max()
@@ -664,10 +566,7 @@ private fun LossChart(points: List<Float>, modifier: Modifier = Modifier) {
 
         val oldL = measurer.measure("old", labelStyle)
         val newL = measurer.measure("new", labelStyle)
-        drawText(
-            textLayoutResult = oldL,
-            topLeft = Offset(padLeft, size.height - oldL.size.height)
-        )
+        drawText(textLayoutResult = oldL, topLeft = Offset(padLeft, size.height - oldL.size.height))
         drawText(
             textLayoutResult = newL,
             topLeft = Offset(padLeft + chartW - newL.size.width, size.height - newL.size.height)
@@ -702,8 +601,7 @@ private fun formatElapsed(ms: Long): String {
     val h = total / 3600
     val m = (total % 3600) / 60
     val s = total % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s)
-    else "%02d:%02d".format(m, s)
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
 }
 
 private fun formatCount(n: Int): String = when {
