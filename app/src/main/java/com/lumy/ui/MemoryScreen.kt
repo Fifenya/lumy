@@ -63,29 +63,21 @@ fun MemoryScreen() {
         KHeader(
             "Память",
             "${MemoryStore.count(archived = false)} в свежей · ${MemoryStore.count(archived = true)} томов в архиве · " +
-                    "${MemoryStore.count(MemKind.PAIR) + MemoryStore.count(MemKind.FACT)} выучено"
+                    "${MemoryStore.count(MemKind.PAIR) + MemoryStore.count(MemKind.FACT)} выучено",
+            LumyIcons.Archive
         )
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KButton("＋ Факт", { addFact = true }, primary = true)
-            KButton("В архив", {
+            KButton("Факт", { addFact = true }, primary = true, icon = LumyIcons.Plus)
+            KButton("В архив", icon = LumyIcons.Archive, onClick = {
                 val n = MemoryStore.compact(extra.hotLimit)
                 info = if (n == 0) "Сворачивать нечего (лимит свежего — ${extra.hotLimit})." else "Свёрнуто реплик: $n."
             })
             KButton(if (busy) "Пересборка…" else "Пересобрать", { if (!busy) confirmRebuild = true })
-            KButton("Стереть всё", { confirmClear = true }, danger = true)
+            KButton("Стереть", { confirmClear = true }, danger = true, icon = LumyIcons.Trash)
         }
         if (info.isNotEmpty()) Text(info, color = LumyColors.Dim, fontSize = 11.sp, modifier = Modifier.padding(16.dp, 8.dp))
         Row(Modifier.padding(16.dp, 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (f in Filter.entries) {
-                val on = f == filter
-                Text(
-                    f.label, fontSize = 12.sp,
-                    color = if (on) LumyColors.Bg else LumyColors.Text,
-                    modifier = Modifier.clip(RoundedCornerShape(10.dp))
-                        .then(if (on) Modifier.background(LumyColors.AccentGradient) else Modifier.border(1.dp, LumyColors.Line, RoundedCornerShape(10.dp)))
-                        .clickable { filter = f }.padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-            }
+            for (f in Filter.entries) KChip(f.label, f == filter) { filter = f }
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (shown.isEmpty()) item {
@@ -121,11 +113,11 @@ fun MemoryScreen() {
 @Composable
 private fun MemRow(e: MemEntry, onDelete: () -> Unit) {
     val icon = when {
-        e.archived -> "📦"
-        e.kind == MemKind.PAIR -> "💡"
-        e.kind == MemKind.FACT -> "📌"
-        e.kind == MemKind.NOTE -> "📖"
-        else -> "💬"
+        e.archived -> LumyIcons.Archive
+        e.kind == MemKind.PAIR -> LumyIcons.Spark
+        e.kind == MemKind.FACT -> LumyIcons.Pin
+        e.kind == MemKind.NOTE -> LumyIcons.Book
+        else -> LumyIcons.Chat
     }
     val date = SimpleDateFormat("d MMM HH:mm", Locale("ru")).format(Date(e.ts))
     Row(
@@ -133,7 +125,7 @@ private fun MemRow(e: MemEntry, onDelete: () -> Unit) {
             .background(LumyColors.Panel).padding(12.dp),
         verticalAlignment = Alignment.Top
     ) {
-        Text(icon, fontSize = 16.sp)
+        KIcon(icon, if (e.kind == MemKind.PAIR || e.kind == MemKind.FACT) LumyColors.AccentStart else LumyColors.Dim, 18.dp)
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
             Text(e.q, color = LumyColors.Text, fontSize = 13.sp)
             if (e.a.isNotBlank() && e.a != e.q) Text("→ ${e.a}", color = LumyColors.AccentEnd, fontSize = 12.sp)
@@ -142,6 +134,6 @@ private fun MemRow(e: MemEntry, onDelete: () -> Unit) {
                 color = LumyColors.Dim, fontSize = 10.sp
             )
         }
-        Box(Modifier.clickable { onDelete() }.padding(4.dp)) { Text("✕", color = LumyColors.Dim, fontSize = 15.sp) }
+        KIconButton(LumyIcons.Close, onDelete, size = 30.dp)
     }
 }

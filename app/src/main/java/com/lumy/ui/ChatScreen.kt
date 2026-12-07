@@ -623,7 +623,7 @@ private fun TopBar(
         Column(modifier = Modifier.weight(1f)) {
             Text("Lumy", color = LumyColors.Text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                if (chatOnlyEdition) "chat edition" else "v0.2.0-alpha",
+                if (chatOnlyEdition) "chat edition" else "v0.5.0-alpha",
                 color = LumyColors.Dim, fontSize = 11.sp
             )
         }

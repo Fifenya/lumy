@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,7 +47,7 @@ fun StatsScreen() {
     val timeFmt = SimpleDateFormat("d MMM HH:mm:ss", Locale("ru"))
 
     LazyColumn(Modifier.fillMaxSize()) {
-        item { KHeader("Статистика", "Модель и каждый проект отдельно") }
+        item { KHeader("Статистика", "Модель и каждый проект отдельно", LumyIcons.Chart) }
 
         item {
             KCard {
@@ -65,13 +66,7 @@ fun StatsScreen() {
             LazyRow(Modifier.padding(vertical = 6.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(projects, key = { it.id }) { p ->
-                    val on = p.id == sel?.id
-                    Text(
-                        p.name, fontSize = 12.sp, color = if (on) LumyColors.Bg else LumyColors.Text,
-                        modifier = Modifier.clip(RoundedCornerShape(10.dp))
-                            .then(if (on) Modifier.background(LumyColors.AccentGradient) else Modifier.border(1.dp, LumyColors.Line, RoundedCornerShape(10.dp)))
-                            .clickable { selId = p.id }.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
+                    KChip(p.name, p.id == sel?.id) { selId = p.id }
                 }
             }
         }
@@ -100,7 +95,7 @@ fun StatsScreen() {
             }
             items(sel.log) { l ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 3.dp)) {
-                    Text(if (l.ok) "✓" else "✗", color = if (l.ok) LumyColors.AccentEnd else androidx.compose.ui.graphics.Color(0xFFFF5A6E), fontSize = 12.sp)
+                    Box(Modifier.padding(top = 5.dp)) { KDot(l.ok) }
                     Column(Modifier.weight(1f).padding(start = 8.dp)) {
                         Text("${timeFmt.format(Date(l.ts))} · ${l.ms} мс · ${l.inChars}→${l.outChars}", color = LumyColors.Text, fontSize = 11.sp)
                         if (l.note.isNotBlank()) Text(l.note, color = LumyColors.Dim, fontSize = 10.sp)

@@ -42,6 +42,16 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 Залей проект в корень репозитория → вкладка Actions → «Build Lumy APK» → Artifacts → `lumy-apk`.
 По тегу `v*` APK прикрепляется к Release. APK подписан debug-ключом: ставится на телефон, но не для Google Play.
 
+## Lumy Desk для Windows (папка `windows/`)
+Компьютерный помощник: переписка с Lumy на телефоне, обучение по приглашению владельца, просмотр `.lumy`
+(проверка подписи, параметры, память). Свой дизайн: боковая панель, та же палитра и акцент.
+- Windows **8.1 и новее** (WPF, .NET Framework 4.8: на 10/11 встроен, на 8.1 ставится отдельно).
+- Подключение: ссылка `lumy://join?…`, `ip:порт`, `https://….trycloudflare.com` или адрес Tailscale + ключ.
+- Сборка: GitHub Actions → «Build Lumy Desk (Windows)» → Artifacts: `Lumy-Desk-Setup.exe` (установщик,
+  регистрирует ссылки `lumy://`) и `Lumy-Desk-portable.zip`.
+- Локально: `dotnet build windows/LumyWin/LumyWin.csproj -c Release`.
+- Веса модели на компьютере не запускаются: Windows-версия — пульт и помощник, а не вторая копия нейросети.
+
 ## Честные ограничения
 - Токенизатор char-level, словарь берётся из корпуса при обучении: символы вне словаря превращаются в UNK.
 - Модель пакета Micro/Small — это сотни тысяч–миллионы параметров, не уровень больших LLM.

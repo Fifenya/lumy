@@ -50,7 +50,7 @@ fun ProjectsScreen() {
     val baseUrl = server.urls.lastOrNull() ?: "http://127.0.0.1:${extra.serverPort}/v1"
 
     LazyColumn(Modifier.fillMaxSize()) {
-        item { KHeader("Проекты", "Подключай Lumy к своим программам по API, как к OpenAI") }
+        item { KHeader("Проекты", "Подключай Lumy к своим программам по API, как к OpenAI", LumyIcons.Network) }
 
         item {
             KCard {
@@ -79,8 +79,8 @@ fun ProjectsScreen() {
 
         item {
             Row(Modifier.padding(16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                KButton("＋ Новый проект", { creating = true }, primary = true)
-                KButton("＋ Помощник", { helperCreating = true })
+                KButton("Новый проект", { creating = true }, primary = true, icon = LumyIcons.Plus)
+                KButton("Помощник", { helperCreating = true }, icon = LumyIcons.Users)
             }
         }
 
@@ -103,8 +103,8 @@ fun ProjectsScreen() {
                 )
                 KGap(6)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    KButton(if (revealed == p.id) "Скрыть" else "Показать", { revealed = if (revealed == p.id) null else p.id })
-                    KButton(if (copied == p.id + "k") "Скопировано" else "Ключ", { copy(ctx, "key", p.key); copied = p.id + "k" })
+                    KButton(if (revealed == p.id) "Скрыть" else "Показать", { revealed = if (revealed == p.id) null else p.id }, icon = LumyIcons.Eye)
+                    KButton(if (copied == p.id + "k") "Скопировано" else "Ключ", { copy(ctx, "key", p.key); copied = p.id + "k" }, icon = LumyIcons.Key)
                     KButton(if (copied == p.id + "u") "Скопировано" else "Адрес", { copy(ctx, "url", baseUrl); copied = p.id + "u" })
                     KButton(if (copied == p.id + "i") "Скопировано" else "Приглашение", {
                         copy(ctx, "invite", RemoteClient.inviteLink(p.name, extra.publicUrl.ifBlank { baseUrl }, p.key))
@@ -132,7 +132,7 @@ fun ProjectsScreen() {
                     { v -> ProjectStore.update(p.id) { it.copy(allowAgent = v) } })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     KButton("Новый ключ", { ProjectStore.regenerateKey(p.id) })
-                    KButton("Удалить", { deleting = p }, danger = true)
+                    KButton("Удалить", { deleting = p }, danger = true, icon = LumyIcons.Trash)
                 }
             }
         }

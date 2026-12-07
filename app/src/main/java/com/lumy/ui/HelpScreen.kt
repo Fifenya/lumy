@@ -61,7 +61,7 @@ fun HelpScreen() {
     }
 
     LazyColumn(Modifier.fillMaxSize()) {
-        item { KHeader("Помощь", "Учить чужую Lumy или принимать помощь от друзей") }
+        item { KHeader("Помощь", "Учить чужую Lumy или принимать помощь от друзей", LumyIcons.Users) }
 
         // ─── я владелец: очередь предложений ───
         item {
@@ -106,7 +106,7 @@ fun HelpScreen() {
                     color = LumyColors.Dim, fontSize = 11.sp, lineHeight = 14.sp
                 )
                 KGap(8)
-                KButton("＋ Подключиться", { adding = true }, primary = true)
+                KButton("Подключиться", { adding = true }, primary = true, icon = LumyIcons.Plus)
             }
         }
         items(remotes, key = { it.id }) { r ->
@@ -199,7 +199,10 @@ private fun RemoteChat(r: Remote, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().imePadding()) {
         Column(Modifier.padding(16.dp, 12.dp)) {
-            Text("‹ Назад", color = LumyColors.AccentStart, fontSize = 13.sp, modifier = Modifier.clickable { onBack() }.padding(bottom = 6.dp))
+            Row(Modifier.clickable { onBack() }.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                KIcon(LumyIcons.Back, LumyColors.AccentStart, 16.dp)
+                Text("Назад", color = LumyColors.AccentStart, fontSize = 13.sp)
+            }
             Text(r.name, color = LumyColors.Text, fontSize = 18.sp)
             val m = me
             Text(
@@ -231,8 +234,10 @@ private fun RemoteChat(r: Remote, onBack: () -> Unit) {
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     )
                     if (!m.user && !m.system && me?.learn == true) {
-                        Text("✎ Научить правильному", color = LumyColors.Dim, fontSize = 10.sp,
-                            modifier = Modifier.clickable { teachIdx = i }.padding(4.dp))
+                        Row(Modifier.clickable { teachIdx = i }.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            KIcon(LumyIcons.Pencil, LumyColors.Dim, 12.dp)
+                            Text(" Научить правильному", color = LumyColors.Dim, fontSize = 10.sp)
+                        }
                     }
                 }
             }
@@ -240,7 +245,7 @@ private fun RemoteChat(r: Remote, onBack: () -> Unit) {
 
         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             KField(input, { input = it }, if (busy) "жду ответ…" else "Сообщение", Modifier.weight(1f))
-            KButton("➤", { send() }, primary = true)
+            KIconButton(LumyIcons.ArrowUp, { send() }, primary = true, size = 40.dp)
         }
     }
 

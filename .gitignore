@@ -9,3 +9,6 @@ captures/
 .cxx/
 *.jks
 *.keystore
+bin/
+obj/
+dist/
