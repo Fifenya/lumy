@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: write   # нужно только для публикации APK в Releases по тегу v*
 
 jobs:
   build:
@@ -22,20 +22,18 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # local.properties с путём к SDK с твоего компьютера на сервере не нужен
       - name: Remove local.properties
         run: rm -f local.properties
 
+      # Gradle ставится отдельно, поэтому gradlew/wrapper-jar в репозитории не обязательны.
+      # AGP 8.5 требует Gradle 8.7+.
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-          cache-disabled: true
 
       - name: Build debug APKs (full + chat)
-        run: |
-          gradle --no-daemon --stacktrace \
-            --no-build-cache \
-            --rerun-tasks \
-            assembleFullDebug assembleChatDebug
+        run: gradle --no-daemon --stacktrace assembleFullDebug assembleChatDebug
 
       - name: Collect APKs
         run: |
@@ -49,6 +47,7 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
+      # по тегу v0.3.1 и т.п. — APK прикрепляется к релизу
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
