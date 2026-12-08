@@ -50,6 +50,9 @@ fun AppRoot(
                 else -> HelpScreen()
             }
         }
-        if (!imeOpen) KNavBar(items, tab) { tab = it }
+        if (!imeOpen) {
+            ApiStatusBar { tab = 2 }
+            KNavBar(items, tab) { tab = it }
+        }
     }
 }

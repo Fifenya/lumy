@@ -16,6 +16,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -50,6 +51,18 @@ object LumyServer {
         val error: String = "",
         val urls: List<String> = emptyList()
     )
+
+    /** Живая активность: сколько запросов выполняется сейчас, сколько было всего, кто обращался последним. */
+    data class Activity(
+        val active: Int = 0,
+        val total: Long = 0,
+        val lastAt: Long = 0,
+        val lastProject: String = "",
+        val lastFailed: Boolean = false
+    )
+
+    private val _activity = MutableStateFlow(Activity())
+    val activity: StateFlow<Activity> = _activity.asStateFlow()
 
     private const val MAX_BODY = 1_000_000
     private val _status = MutableStateFlow(Status())
@@ -179,6 +192,9 @@ object LumyServer {
             val ins = BufferedInputStream(s.getInputStream())
             val out = s.getOutputStream()
             val req = readReq(ins) ?: return
+            val api = req.path.startsWith("/v1")
+            if (api) _activity.update { it.copy(active = it.active + 1) }
+            try {
             // за туннелем (cloudflared) все соединения приходят с 127.0.0.1 — тогда верим заголовку туннеля
             req.ip = if (s.inetAddress.isLoopbackAddress)
                 (req.headers["cf-connecting-ip"] ?: req.headers["x-forwarded-for"]?.substringBefore(',')?.trim()
@@ -197,6 +213,9 @@ object LumyServer {
                 req.path == "/v1/learn" && req.method == "POST" ->
                     auth(req, out)?.let { learn(req, it, out) }
                 else -> err(out, 404, "Нет такого пути", "not_found")
+            }
+            } finally {
+                if (api) _activity.update { it.copy(active = (it.active - 1).coerceAtLeast(0), total = it.total + 1, lastAt = System.currentTimeMillis()) }
             }
         }
     }
@@ -221,9 +240,11 @@ object LumyServer {
                 val c = (if (old != null && old.second <= now && old.second != 0L) 0 else old?.first ?: 0) + 1
                 fails[req.ip] = if (c >= 10) 0 to now + 600_000L else c to 0L
             }
+            _activity.update { it.copy(lastProject = "неверный ключ", lastFailed = true) }
             err(out, 401, "Неверный API-ключ", "invalid_api_key"); return null
         }
         synchronized(fails) { fails.remove(req.ip) }
+        _activity.update { it.copy(lastProject = p.name, lastFailed = false) }
         if (!p.enabled) { err(out, 403, "Проект отключён в приложении", "project_disabled"); return null }
         return p
     }

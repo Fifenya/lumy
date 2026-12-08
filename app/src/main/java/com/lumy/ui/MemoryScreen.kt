@@ -66,7 +66,7 @@ fun MemoryScreen() {
                     "${MemoryStore.count(MemKind.PAIR) + MemoryStore.count(MemKind.FACT)} выучено",
             LumyIcons.Archive
         )
-        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        KButtonRow(Modifier.padding(horizontal = 16.dp)) {
             KButton("Факт", { addFact = true }, primary = true, icon = LumyIcons.Plus)
             KButton("В архив", icon = LumyIcons.Archive, onClick = {
                 val n = MemoryStore.compact(extra.hotLimit)
@@ -76,7 +76,7 @@ fun MemoryScreen() {
             KButton("Стереть", { confirmClear = true }, danger = true, icon = LumyIcons.Trash)
         }
         if (info.isNotEmpty()) Text(info, color = LumyColors.Dim, fontSize = 11.sp, modifier = Modifier.padding(16.dp, 8.dp))
-        Row(Modifier.padding(16.dp, 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        KButtonRow(Modifier.padding(16.dp, 10.dp)) {
             for (f in Filter.entries) KChip(f.label, f == filter) { filter = f }
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

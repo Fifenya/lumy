@@ -280,8 +280,8 @@ fun TrainingPanel(onClose: () -> Unit) {
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "Нет доступа к /Projects/. Сохраняем в app-specific папку. " +
-                                "Чтобы писать в Projects — дай разрешение «Доступ ко всем файлам».",
+                            "Нет доступа к папке «Lumy models» в корне памяти. Сохраняем в служебную папку приложения. " +
+                                "Чтобы писать в корень — дай разрешение «Доступ ко всем файлам».",
                             color = LumyColors.AccentEnd,
                             fontSize = 10.sp,
                             lineHeight = 14.sp

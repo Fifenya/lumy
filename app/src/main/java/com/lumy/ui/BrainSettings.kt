@@ -41,7 +41,7 @@ private val SWATCHES = listOf(
 
 @Composable
 private fun Swatches(current: Long, onPick: (Long) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+    KButtonRow(Modifier.padding(vertical = 6.dp)) {
         Text(
             "тема", fontSize = 10.sp, color = LumyColors.Dim,
             modifier = Modifier.clip(CircleShape)
@@ -123,7 +123,7 @@ fun BrainSettingsSection() {
             color = LumyColors.Dim, fontSize = 11.sp
         )
         KGap(8)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        KButtonRow {
             KButton("Сохранить", {
                 if (!InferenceEngine.isMicroLoaded) { status = "Сначала загрузи или обучи модель"; return@KButton }
                 scope.launch {

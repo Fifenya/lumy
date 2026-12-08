@@ -24,13 +24,11 @@ object ModelStore {
      * Сначала primary, если там пусто — fallback.
      */
     fun list(context: Context, type: String = Checkpoints.TYPE_LLM): List<CheckpointInfo> {
-        val primary = File("/storage/emulated/0/Projects/Lumy models/$type")
+        val primary = Checkpoints.primaryDir(type)
         val primaryList = scan(primary, usingFallback = false)
         if (primaryList.isNotEmpty()) return primaryList
 
-        val fb = context.getExternalFilesDir(null)
-            ?.let { File(it, "Lumy models/$type") }
-        return if (fb != null) scan(fb, usingFallback = true) else emptyList()
+        return scan(Checkpoints.fallbackDir(context, type), usingFallback = true)
     }
 
     fun latest(context: Context, type: String = Checkpoints.TYPE_LLM): CheckpointInfo? =

@@ -38,6 +38,7 @@ private fun copy(ctx: Context, label: String, text: String) {
 fun ProjectsScreen() {
     val ctx = LocalContext.current
     val server by LumyServer.status.collectAsState()
+    val act by LumyServer.activity.collectAsState()
     val extra by ExtraSettings.state.collectAsState()
     val projects by ProjectStore.projects.collectAsState()
     var creating by remember { mutableStateOf(false) }
@@ -62,6 +63,12 @@ fun ProjectsScreen() {
                     server.running,
                     { if (it) ApiService.start(ctx) else ApiService.stop(ctx) }
                 )
+                if (server.running) Text(
+                    "Сейчас запросов: ${act.active} · всего: ${act.total}" +
+                            if (act.lastAt != 0L) " · последний: " + java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date(act.lastAt)) +
+                                    (if (act.lastProject.isNotEmpty()) " (${act.lastProject})" else "") else "",
+                    color = LumyColors.Dim, fontSize = 11.sp, modifier = Modifier.padding(bottom = 6.dp)
+                )
                 KSwitch("Доступ из сети Wi-Fi", "Выкл — только это устройство (127.0.0.1). Вкл — любое устройство в сети с ключом. Применится при перезапуске сервера.",
                     extra.serverLan, { v -> ExtraSettings.update { it.copy(serverLan = v) } })
                 KSwitch("Запускать вместе с приложением", "", extra.serverAutostart, { v -> ExtraSettings.update { it.copy(serverAutostart = v) } })
@@ -78,7 +85,7 @@ fun ProjectsScreen() {
         }
 
         item {
-            Row(Modifier.padding(16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KButtonRow(Modifier.padding(16.dp, 8.dp)) {
                 KButton("Новый проект", { creating = true }, primary = true, icon = LumyIcons.Plus)
                 KButton("Помощник", { helperCreating = true }, icon = LumyIcons.Users)
             }
@@ -92,7 +99,8 @@ fun ProjectsScreen() {
             KCard {
                 Text(p.name, color = LumyColors.Text, fontSize = 15.sp)
                 Text(
-                    "${p.requests} запросов · ${p.errors} ошибок · ${p.avgMs} мс в среднем",
+                    "${p.requests} запросов · ${p.errors} ошибок · ${p.avgMs} мс в среднем" +
+                            if (p.lastUsed != 0L && System.currentTimeMillis() - p.lastUsed < 60_000) " · активен" else "",
                     color = LumyColors.Dim, fontSize = 11.sp
                 )
                 KGap(8)
@@ -102,7 +110,7 @@ fun ProjectsScreen() {
                     color = LumyColors.Text, fontSize = 12.sp, fontFamily = FontFamily.Monospace
                 )
                 KGap(6)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KButtonRow {
                     KButton(if (revealed == p.id) "Скрыть" else "Показать", { revealed = if (revealed == p.id) null else p.id }, icon = LumyIcons.Eye)
                     KButton(if (copied == p.id + "k") "Скопировано" else "Ключ", { copy(ctx, "key", p.key); copied = p.id + "k" }, icon = LumyIcons.Key)
                     KButton(if (copied == p.id + "u") "Скопировано" else "Адрес", { copy(ctx, "url", baseUrl); copied = p.id + "u" })
@@ -130,7 +138,7 @@ fun ProjectsScreen() {
                     { v -> ProjectStore.update(p.id) { it.copy(allowLearn = v) } })
                 KSwitch("Может вызывать агента", "Калькулятор, время, память, Википедия", p.allowAgent,
                     { v -> ProjectStore.update(p.id) { it.copy(allowAgent = v) } })
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KButtonRow {
                     KButton("Новый ключ", { ProjectStore.regenerateKey(p.id) })
                     KButton("Удалить", { deleting = p }, danger = true, icon = LumyIcons.Trash)
                 }

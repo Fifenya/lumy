@@ -20,6 +20,9 @@ namespace LumyWin
         private readonly List<KeyValuePair<string, bool>> _hist = new List<KeyValuePair<string, bool>>();
         private bool _busy, _ready;
         private LumyInfo _file;
+        private int _requests;
+        private DateTime _lastRequest;
+        private readonly System.Windows.Threading.DispatcherTimer _timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
 
         private static readonly string[][] Accents =
         {
@@ -38,6 +41,8 @@ namespace LumyWin
             VersionText.Text = "v" + (typeof(MainWindow).Assembly.GetName().Version.ToString(3));
             RefreshLists();
             _ready = true;
+            _timer.Tick += async (s, e) => { if (_chat != null && !_busy) await PingAsync(); };
+            _timer.Start();
             if (App.StartupLink != null)
             {
                 // запуск по ссылке-приглашению: открываем «Подключения» с заполненными полями
@@ -99,7 +104,9 @@ namespace LumyWin
             _me = null;
             Msgs.Children.Clear();
             _hist.Clear();
-            if (_chat == null) return;
+            if (_chat == null) { SetStatus(null, false); ActivityText.Text = ""; return; }
+            _requests = 0;
+            ActivityText.Text = "";
             var current = _chat;
             ChatTitle.Text = current.Name;
             ChatPerm.Foreground = Res("Dim");
@@ -110,12 +117,44 @@ namespace LumyWin
                 if (current != _chat) return;
                 _me = me;
                 ChatPerm.Text = PermText(me);
+                SetStatus("на связи · " + current.Name, true);
             }
             catch (Exception ex)
             {
                 if (current != _chat) return;
                 ChatPerm.Foreground = Res("Danger");
                 ChatPerm.Text = "Нет связи: " + ex.Message;
+                SetStatus("нет связи · " + current.Name, false);
+            }
+        }
+
+        /// <summary>Строка состояния в боковой панели: точка и текст. null — подключение не выбрано.</summary>
+        private void SetStatus(string text, bool online)
+        {
+            if (text == null)
+            {
+                StatusDot.Fill = Res("Dim");
+                StatusText.Text = "нет подключения";
+                return;
+            }
+            StatusDot.Fill = online ? new SolidColorBrush((Color)Application.Current.Resources["AccentBC"]) : Res("Danger");
+            StatusText.Text = text;
+        }
+
+        private async Task PingAsync()
+        {
+            var current = _chat;
+            if (current == null) return;
+            try
+            {
+                var me = await Api.GetMe(current);
+                if (current != _chat) return;
+                _me = me;
+                SetStatus("на связи · " + current.Name, true);
+            }
+            catch
+            {
+                if (current == _chat) SetStatus("нет связи · " + current.Name, false);
             }
         }
 
@@ -180,15 +219,27 @@ namespace LumyWin
             AddBubble(t, true);
             _busy = true;
             SendBtn.IsEnabled = false;
+            ActivityText.Text = "запрос выполняется…";
             try
             {
                 var a = await Api.Chat(_chat, _hist);
+                _requests++;
+                _lastRequest = DateTime.Now;
+                SetStatus("на связи · " + _chat.Name, true);
                 if (a.Trim().Length == 0) a = "…";
                 _hist.Add(new KeyValuePair<string, bool>(a, false));
                 AddBubble(a, false, false, t);
             }
-            catch (Exception ex) { AddBubble("Ошибка: " + ex.Message, false, true); }
-            finally { _busy = false; SendBtn.IsEnabled = true; InputBox.Focus(); }
+            catch (Exception ex)
+            {
+                AddBubble("Ошибка: " + ex.Message, false, true);
+                SetStatus("нет связи · " + _chat.Name, false);
+            }
+            finally
+            {
+                _busy = false; SendBtn.IsEnabled = true; InputBox.Focus();
+                ActivityText.Text = _requests == 0 ? "" : "запросов: " + _requests + " · " + _lastRequest.ToString("HH:mm:ss");
+            }
         }
 
         private async void Send_Click(object sender, RoutedEventArgs e) { await SendAsync(); }

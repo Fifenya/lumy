@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -124,7 +126,7 @@ fun KButton(
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (icon != null) KIcon(icon, fg, 16.dp)
-        if (text.isNotEmpty()) Text(text, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        if (text.isNotEmpty()) Text(text, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
     }
 }
 
@@ -150,7 +152,7 @@ fun KIconButton(icon: ImageVector, onClick: () -> Unit, primary: Boolean = false
 @Composable
 fun KChip(label: String, selected: Boolean, onClick: () -> Unit) {
     Text(
-        label, fontSize = 12.sp,
+        label, fontSize = 12.sp, maxLines = 1, softWrap = false,
         color = if (selected) LumyColors.Bg else LumyColors.Text,
         modifier = Modifier.clip(Ds.Control)
             .then(
@@ -165,6 +167,25 @@ fun KChip(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 fun KDot(ok: Boolean) {
     Box(Modifier.size(8.dp).clip(CircleShape).background(if (ok) LumyColors.AccentEnd else Ds.Danger))
+}
+
+@Composable
+fun KStatusDot(color: Color, size: Dp = 8.dp) {
+    Box(Modifier.size(size).clip(CircleShape).background(color))
+}
+
+/**
+ * Ряд кнопок или чипов, который переносится на новую строку, а не выходит за край экрана.
+ * Кнопки не сжимаются: текст внутри не ломается в столбик.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun KButtonRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) { content() }
 }
 
 data class NavItem(val icon: ImageVector, val label: String)
@@ -190,7 +211,7 @@ fun KNavBar(items: List<NavItem>, selected: Int, onSelect: (Int) -> Unit) {
                     KIcon(item.icon, if (on) LumyColors.AccentStart else LumyColors.Dim, 22.dp)
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        item.label.uppercase(), fontSize = 8.sp, letterSpacing = 0.6.sp, maxLines = 1,
+                        item.label.uppercase(), fontSize = 8.sp, letterSpacing = 0.6.sp, maxLines = 1, softWrap = false,
                         fontFamily = FontFamily.Monospace,
                         color = if (on) LumyColors.Text else LumyColors.Dim,
                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal

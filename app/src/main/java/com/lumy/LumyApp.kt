@@ -12,6 +12,7 @@ class LumyApp : Application() {
         Settings.init(this)
         ExtraSettings.init(this)
         Brain.init(this)
+        Thread { runCatching { com.lumy.data.Checkpoints.migrateLegacy(this) } }.start()
         DeviceMonitor.start(this)
     }
 }

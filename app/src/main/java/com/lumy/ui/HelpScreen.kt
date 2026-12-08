@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -75,7 +77,7 @@ fun HelpScreen() {
                 )
                 if (pending.isNotEmpty()) {
                     KGap(8)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    KButtonRow {
                         KButton("Принять все", { scope.launch { pending.map { it.id }.forEach { PendingStore.approve(it) } } }, primary = true)
                         KButton("Отклонить все", { pending.map { it.id }.forEach { PendingStore.reject(it) } }, danger = true)
                     }
@@ -88,7 +90,7 @@ fun HelpScreen() {
                 Text(s.q, color = LumyColors.Text, fontSize = 13.sp)
                 Text("→ ${s.a}", color = LumyColors.Text, fontSize = 13.sp)
                 KGap(6)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KButtonRow {
                     KButton("Принять", { scope.launch { PendingStore.approve(s.id) } }, primary = true)
                     KButton("Отклонить", { PendingStore.reject(s.id) })
                 }
@@ -114,7 +116,7 @@ fun HelpScreen() {
                 Text(r.name, color = LumyColors.Text, fontSize = 15.sp)
                 Text(r.url, color = LumyColors.Dim, fontSize = 11.sp)
                 KGap(6)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                KButtonRow {
                     KButton("Открыть", { open = r }, primary = true)
                     KButton("Удалить", { RemoteStore.delete(r.id) }, danger = true)
                 }
@@ -177,8 +179,15 @@ private fun RemoteChat(r: Remote, onBack: () -> Unit) {
     val msgs = remember { mutableStateListOf<RMsg>() }
     val list = rememberLazyListState()
 
+    var online by remember { mutableStateOf<Boolean?>(null) }
+    // проверяем связь каждые 15 секунд, пока открыт чат
     LaunchedEffect(r.id) {
-        runCatching { RemoteClient.me(r) }.onSuccess { me = it }.onFailure { error = it.message ?: "нет связи" }
+        while (true) {
+            runCatching { RemoteClient.me(r) }
+                .onSuccess { me = it; error = ""; online = true }
+                .onFailure { error = it.message ?: "нет связи"; online = false }
+            kotlinx.coroutines.delay(15_000)
+        }
     }
     LaunchedEffect(msgs.size) { if (msgs.isNotEmpty()) list.animateScrollToItem(msgs.size - 1) }
 
@@ -203,7 +212,17 @@ private fun RemoteChat(r: Remote, onBack: () -> Unit) {
                 KIcon(LumyIcons.Back, LumyColors.AccentStart, 16.dp)
                 Text("Назад", color = LumyColors.AccentStart, fontSize = 13.sp)
             }
-            Text(r.name, color = LumyColors.Text, fontSize = 18.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(r.name, color = LumyColors.Text, fontSize = 18.sp, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
+                Spacer(Modifier.width(10.dp))
+                KStatusDot(
+                    when (online) { true -> LumyColors.AccentEnd; false -> Ds.Danger; null -> LumyColors.Dim }
+                )
+                Text(
+                    when (online) { true -> "  на связи"; false -> "  нет связи"; null -> "  проверяю" },
+                    color = LumyColors.Dim, fontSize = 11.sp, maxLines = 1, softWrap = false
+                )
+            }
             val m = me
             Text(
                 when {

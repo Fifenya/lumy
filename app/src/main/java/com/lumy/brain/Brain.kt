@@ -241,9 +241,9 @@ object Brain {
         }
     }
 
-    /** Путь для копии экспорта в папке моделей: Projects/Lumy models/LUMY/. */
+    /** Путь для копии экспорта: Lumy models/Models/Export/. */
     fun exportFolderFile(name: String, params: Int): File {
-        val dir = Checkpoints.locate(app, "LUMY").dir
+        val dir = Checkpoints.locate(app, Checkpoints.TYPE_EXPORT).dir
         return File(dir, LumyFile.fileName(name, params))
     }
 }

@@ -74,6 +74,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // после выдачи доступа к файлам — перенести старые папки в «Lumy models/Models» и «Corpus»
+        Thread { runCatching { com.lumy.data.Checkpoints.migrateLegacy(this) } }.start()
+    }
+
     override fun onStop() {
         super.onStop()
         Brain.flush() // сохранить всё, чему Lumy научилась в диалоге

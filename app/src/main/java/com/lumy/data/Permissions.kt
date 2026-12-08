@@ -12,7 +12,7 @@ import androidx.core.content.ContextCompat
 
 object Permissions {
 
-    /** Есть ли доступ к /storage/emulated/0/Projects/... */
+    /** Есть ли доступ к /storage/emulated/0/Lumy models/... */
     fun hasFileAccess(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return Environment.isExternalStorageManager()
