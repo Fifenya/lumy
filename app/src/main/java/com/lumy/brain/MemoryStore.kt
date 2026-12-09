@@ -15,9 +15,9 @@ import kotlin.math.sqrt
 /**
  * Виды записей:
  *  USER — реплика собеседника (эпизодическая память, со временем уходит в архив)
- *  PAIR — выученная пара «вопрос → ответ» (не архивируется само)
- *  FACT — «запомни: …» (не архивируется само)
- *  NOTE — выдержка из внешнего источника, например Википедии
+ *  PAIR — выученная пара «вопрос → ответ» (обучает диалогу, masked-loss)
+ *  FACT — «запомни: …» (обучает диалогу, masked-loss)
+ *  NOTE — выдержка из внешнего источника (знания, без маски)
  */
 enum class MemKind { USER, PAIR, FACT, NOTE }
 
@@ -29,23 +29,21 @@ data class MemEntry(
     val ts: Long,
     val source: String,
     val archived: Boolean = false,
-    /** Для архивных «томов»: сколько реплик в них свёрнуто. */
     val count: Int = 1
 )
 
-/**
- * Память по принципу архива:
- *  • «свежее» — последние реплики хранятся целиком;
- *  • старые реплики сворачиваются в архивные тома (по дню и источнику),
- *    от которых остаются ключевые слова и счётчик;
- *  • выученные пары и факты хранятся целиком, пока создатель их не удалит.
- */
 object MemoryStore {
 
     private const val MAX_ENTRIES = 3000
     private lateinit var file: File
     private val _entries = MutableStateFlow<List<MemEntry>>(emptyList())
     val entries: StateFlow<List<MemEntry>> = _entries.asStateFlow()
+
+    /** Что перечитывать при «Пересобрать»: диалог — с маской, знания — без. */
+    sealed class ReplayItem {
+        data class Pair(val q: String, val a: String, val steps: Int) : ReplayItem()
+        data class Text(val text: String, val steps: Int) : ReplayItem()
+    }
 
     fun init(context: Context) {
         if (::file.isInitialized) return
@@ -63,7 +61,6 @@ object MemoryStore {
         )
         var list = listOf(e) + _entries.value
         if (list.size > MAX_ENTRIES) {
-            // выбрасываем самые старые архивные тома
             val drop = list.size - MAX_ENTRIES
             val victims = list.filter { it.archived }.takeLast(drop).map { it.id }.toSet()
             list = list.filter { it.id !in victims }.take(MAX_ENTRIES)
@@ -81,7 +78,6 @@ object MemoryStore {
         return true
     }
 
-    /** Удаляет все записи, где встречается фрагмент. Возвращает сколько удалено. */
     @Synchronized
     fun deleteMatching(needle: String): Int {
         val n = needle.trim().lowercase()
@@ -97,7 +93,6 @@ object MemoryStore {
         commit(if (kind == null) emptyList() else _entries.value.filter { it.kind != kind })
     }
 
-    /** Сворачивает самые старые реплики сверх лимита в архивные тома. Возвращает число свёрнутых. */
     @Synchronized
     fun compact(hotLimit: Int): Int {
         val all = _entries.value
@@ -126,7 +121,6 @@ object MemoryStore {
 
     // ─── чтение ────────────────────────────────────────────────────
 
-    /** Лучшая выученная пара/факт для вопроса, если похожесть ≥ threshold. */
     fun bestPair(query: String, threshold: Float): MemEntry? {
         val qa = words(query)
         if (qa.isEmpty()) return null
@@ -153,14 +147,19 @@ object MemoryStore {
     fun count(kind: MemKind? = null, archived: Boolean? = null): Int =
         _entries.value.count { (kind == null || it.kind == kind) && (archived == null || it.archived == archived) }
 
-    /** Что перечитывать при «Пересобрать»: текст и сколько шагов на него потратить. */
-    fun replayItems(userSteps: Int, teachSteps: Int): List<Triple<String, Int, Boolean>> =
-        _entries.value.filter { !it.archived }.reversed().map { e ->
+    /**
+     * Данные для «Пересобрать».
+     *  • PAIR и FACT → диалоговая пара (обучаем с маской)
+     *  • NOTE        → знания (обучаем без маски)
+     *  • USER        → эпизодика, в обучение не идёт
+     */
+    fun replayItems(userSteps: Int, teachSteps: Int): List<ReplayItem> =
+        _entries.value.filter { !it.archived }.reversed().mapNotNull { e ->
             when (e.kind) {
-                MemKind.USER -> Triple("Пользователь: ${e.q}\n", userSteps, false)
-                MemKind.PAIR -> Triple("Пользователь: ${e.q}\nLumy: ${e.a}\n", teachSteps, true)
-                MemKind.FACT -> Triple("Пользователь: запомни ${e.q}\nLumy: Запомнила: ${e.q}\n", teachSteps, true)
-                MemKind.NOTE -> Triple(e.a.ifBlank { e.q }.take(400) + "\n", userSteps, false)
+                MemKind.USER -> null
+                MemKind.PAIR -> if (e.a.isNotBlank()) ReplayItem.Pair(e.q, e.a, teachSteps) else null
+                MemKind.FACT -> ReplayItem.Pair("запомни ${e.q}", "Запомнила: ${e.q}", teachSteps)
+                MemKind.NOTE -> ReplayItem.Text(e.a.ifBlank { e.q }.take(400), userSteps)
             }
         }
 
@@ -198,7 +197,6 @@ object MemoryStore {
         }
     }
 
-    /** Слова ≥3 букв, обрезанные до 6 символов (грубый «стемминг» для русского). */
     private fun words(s: String): Set<String> =
         s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 3 }.map { it.take(6) }.toSet()
 

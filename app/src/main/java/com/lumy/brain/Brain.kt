@@ -30,11 +30,11 @@ import kotlin.math.max
  *   1. агент (калькулятор, время, память, Википедия);
  *   2. выученная пара/факт из памяти — если вопрос достаточно похож;
  *   3. генерация нейросетью.
- * После ответа реплика собеседника записывается в память, и сеть делает
- * несколько маленьких шагов обучения на ней.
  *
- * Все обращения к модели идут под одним замком: у LumyMicro общий кэш
- * активаций, два потока одновременно его испортят.
+ * Обучение:
+ *   • знания  — learnKnowledge(): без маски, на всём тексте (Википедия, корпус).
+ *   • диалог  — learnPairLocked(): с маской на токенах ответа, обучаем только
+ *               предсказанию ответа Lumy, а не продолжению реплики пользователя.
  */
 object Brain {
 
@@ -86,7 +86,18 @@ object Brain {
                 out.append(agentRes.text)
                 emit(GenEvent.Chunk(agentRes.text))
                 finish("agent")
-                agentRes.learnText?.let { txt -> bg.launch { learnLocked(txt, x.teachSteps, true) } }
+                agentRes.learnText?.let { txt ->
+                    // Если агент вернул пару (учи/запомни) — учим как диалог.
+                    // Если знания (Википедия) — учим как knowledge.
+                    val m = Regex("^Пользователь:\\s*(.+?)\\nLumy:\\s*(.+?)\\s*$", RegexOption.DOT_MATCHES_ALL).find(txt)
+                    if (m != null) {
+                        val q = m.groupValues[1].trim()
+                        val a = m.groupValues[2].trim()
+                        bg.launch { learnPairLocked(q, a, x.teachSteps) }
+                    } else {
+                        bg.launch { learnKnowledge(txt, x.teachSteps) }
+                    }
+                }
                 return@flow
             }
 
@@ -120,11 +131,22 @@ object Brain {
                 }
             }
 
-            // 4. учимся на реплике собеседника
-            if (learn && x.learnOnline && ok && userText.isNotBlank()) {
+            // 4. эпизодическая память: сохраняем ВСЕГДА (для поиска/истории).
+            //    В обучение не идёт.
+            if (userText.isNotBlank()) {
                 MemoryStore.add(MemKind.USER, userText, "", projectId)
                 MemoryStore.compact(x.hotLimit)
-                bg.launch { learnLocked("Пользователь: $userText\n", x.learnSteps, false) }
+            }
+
+            // 5. онлайн-обучение диалогу — только если включено.
+            //    Учимся на паре (вопрос → ответ Lumy), с маской лосса.
+            //    Фильтр от вырождения: слишком короткие/битые ответы пропускаем.
+            if (learn && x.learnOnline && ok && userText.isNotBlank()) {
+                val reply = out.toString().trim()
+                if (reply.length in 4..400 && !reply.contains("Ошибка", ignoreCase = true)) {
+                    MemoryStore.add(MemKind.PAIR, userText, reply, "auto:$projectId")
+                    bg.launch { learnPairLocked(userText, reply, x.learnSteps) }
+                }
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -139,24 +161,40 @@ object Brain {
 
     // ─── обучение ──────────────────────────────────────────────────
 
-    /** Явное обучение: создатель или проект показывает правильный ответ. */
+    /** Явное обучение диалогу: пользователь показывает правильный ответ. */
     suspend fun teach(q: String, a: String, source: String) {
         val x = ExtraSettings.state.value
         MemoryStore.add(MemKind.PAIR, q, a, source)
-        learnLocked("Пользователь: $q\nLumy: $a\n", x.teachSteps, true)
+        learnPairLocked(q, a, x.teachSteps)
     }
 
+    /** Факт «запомни …» — обучаем как диалоговую пару. */
     suspend fun remember(fact: String, source: String) {
         val x = ExtraSettings.state.value
         MemoryStore.add(MemKind.FACT, fact, fact, source)
-        learnLocked("Пользователь: запомни $fact\nLumy: Запомнила: $fact\n", x.teachSteps, true)
+        learnPairLocked("запомни $fact", "Запомнила: $fact", x.teachSteps)
     }
 
-    private suspend fun learnLocked(text: String, steps: Int, eos: Boolean) {
+    /** Пополнение знаний (Википедия, выдержки): без маски, без EOS. */
+    private suspend fun learnKnowledge(text: String, steps: Int) {
         val x = ExtraSettings.state.value
         lock.withLock {
             withContext(Dispatchers.Default) {
-                val loss = InferenceEngine.learnOn(text, steps, x.learnLr, eos)
+                val loss = InferenceEngine.learnOn(text, steps, x.learnLr, eos = false)
+                if (loss != null) {
+                    dirty = true
+                    saveLiveIfDue(force = false)
+                }
+            }
+        }
+    }
+
+    /** Обучение диалогу: пара (вопрос → ответ), маска на токенах ответа. */
+    private suspend fun learnPairLocked(prompt: String, answer: String, steps: Int) {
+        val x = ExtraSettings.state.value
+        lock.withLock {
+            withContext(Dispatchers.Default) {
+                val loss = InferenceEngine.learnOnSft(prompt, answer, steps, x.learnLr)
                 if (loss != null) {
                     dirty = true
                     saveLiveIfDue(force = false)
@@ -181,15 +219,15 @@ object Brain {
         }
     }
 
-    /** Сохранить всё, что дообучилось в диалоге (при сворачивании приложения). */
     fun flush() {
         bg.launch { lock.withLock { saveLiveIfDue(force = true) } }
     }
 
     /**
-     * «Забыть по-настоящему»: веса нельзя вычеркнуть точечно, поэтому берём
-     * исходную модель (последний чекпойнт, не «живой») и заново обучаем её
-     * на том, что осталось в памяти.
+     * «Забыть по-настоящему»: берём исходную модель (не «живую») и заново
+     * обучаем на том, что осталось в памяти.
+     *   PAIR/FACT → диалог (masked-loss)
+     *   NOTE      → знания (без маски)
      */
     suspend fun rebuild(onProgress: (Float) -> Unit): Result<Int> = lock.withLock {
         withContext(Dispatchers.Default) {
@@ -202,8 +240,13 @@ object Brain {
                 InferenceEngine.loadMicro(base).getOrThrow()
                 val x = ExtraSettings.state.value
                 val items = MemoryStore.replayItems(x.learnSteps, x.teachSteps)
-                items.forEachIndexed { i, (text, steps, eos) ->
-                    InferenceEngine.learnOn(text, steps, x.learnLr, eos)
+                items.forEachIndexed { i, item ->
+                    when (item) {
+                        is MemoryStore.ReplayItem.Pair ->
+                            InferenceEngine.learnOnSft(item.q, item.a, item.steps, x.learnLr)
+                        is MemoryStore.ReplayItem.Text ->
+                            InferenceEngine.learnOn(item.text, item.steps, x.learnLr, eos = false)
+                    }
                     onProgress((i + 1f) / items.size)
                 }
                 dirty = true
@@ -241,7 +284,6 @@ object Brain {
         }
     }
 
-    /** Путь для копии экспорта: Lumy models/Models/Export/. */
     fun exportFolderFile(name: String, params: Int): File {
         val dir = Checkpoints.locate(app, Checkpoints.TYPE_EXPORT).dir
         return File(dir, LumyFile.fileName(name, params))

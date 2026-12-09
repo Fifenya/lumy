@@ -123,9 +123,22 @@ class LumyMicro(
     }
 
     /**
-     * Средний loss на наборе случайных окон без обновления весов.
-     * Используется для валидации.
+     * То же, но с маской: учитываем только токены, где mask[t] != 0.
+     * Используется при SFT-обучении диалогу: маска = 1 на токенах ответа Lumy,
+     * 0 на токенах промпта (реплики пользователя и маркера "Lumy:").
      */
+    fun computeLossAndGradMasked(
+        inputs: IntArray, targets: IntArray, mask: FloatArray
+    ): Float {
+        require(inputs.size == targets.size && mask.size == inputs.size)
+        val logits = forward(inputs)
+        val loss = MathOps.crossEntropyMasked(logits, targets, mask, inputs.size, vocabSize)
+        val dLogits = FloatArray(logits.size)
+        MathOps.crossEntropyBackwardMasked(logits, targets, mask, dLogits, inputs.size, vocabSize)
+        backward(dLogits)
+        return loss
+    }
+
     fun evalLoss(tokens: IntArray, seqLen: Int, maxWindows: Int, rng: Random): Float {
         if (tokens.size < seqLen + 2 || maxWindows <= 0) return Float.NaN
         val maxStart = tokens.size - seqLen - 1

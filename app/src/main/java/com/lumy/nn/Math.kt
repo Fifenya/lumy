@@ -17,10 +17,6 @@ object MathOps {
 
     // ─── Матричное умножение ─────────────────────────────────────────
 
-    /**
-     * C = A @ B, где A:(M,K), B:(K,N) → C:(M,N).
-     * Значения в out перезаписываются. Без аллокаций.
-     */
     fun matmul(a: FloatArray, b: FloatArray, out: FloatArray, M: Int, K: Int, N: Int) {
         java.util.Arrays.fill(out, 0f)
         for (i in 0 until M) {
@@ -37,10 +33,6 @@ object MathOps {
         }
     }
 
-    /**
-     * C = A @ B^T, где A:(M,K), B:(N,K) → C:(M,N).
-     * Используется для attention scores.
-     */
     fun matmulTransposed(a: FloatArray, b: FloatArray, out: FloatArray, M: Int, K: Int, N: Int) {
         for (i in 0 until M) {
             val ai = i * K
@@ -54,10 +46,6 @@ object MathOps {
         }
     }
 
-    /**
-     * C = A^T @ B, где A:(K,M), B:(K,N) → C:(M,N).
-     * Используется в backward-проходе attention.
-     */
     fun matmulAtB(a: FloatArray, b: FloatArray, out: FloatArray, K: Int, M: Int, N: Int) {
         java.util.Arrays.fill(out, 0f)
         for (k in 0 until K) {
@@ -76,9 +64,6 @@ object MathOps {
 
     // ─── Softmax ────────────────────────────────────────────────────
 
-    /**
-     * Row-wise softmax in-place. Если causal=true — маскирует будущее (для decoder-only).
-     */
     fun softmaxInplace(x: FloatArray, rows: Int, cols: Int, causal: Boolean = false) {
         for (r in 0 until rows) {
             val off = r * cols
@@ -99,7 +84,6 @@ object MathOps {
 
     // ─── LayerNorm ──────────────────────────────────────────────────
 
-    /** Forward: y = ((x - mean) / sqrt(var + eps)) * g + b. */
     fun layernorm(
         x: FloatArray, g: FloatArray, b: FloatArray, out: FloatArray,
         rows: Int, cols: Int, eps: Float = 1e-5f
@@ -122,10 +106,6 @@ object MathOps {
         }
     }
 
-    /**
-     * Backward LayerNorm.
-     * dx — градиент по входу, dg/db — накопительные градиенты параметров.
-     */
     fun layernormBackward(
         x: FloatArray, g: FloatArray, dy: FloatArray,
         dx: FloatArray, dg: FloatArray, db: FloatArray,
@@ -164,7 +144,6 @@ object MathOps {
 
     // ─── GELU ───────────────────────────────────────────────────────
 
-    /** GELU tanh-аппроксимация, forward. */
     fun gelu(x: FloatArray, out: FloatArray, n: Int) {
         for (i in 0 until n) {
             val v = x[i]
@@ -173,7 +152,6 @@ object MathOps {
         }
     }
 
-    /** GELU backward: dx = dy * gelu'(x). */
     fun geluBackward(x: FloatArray, dy: FloatArray, dx: FloatArray, n: Int) {
         for (i in 0 until n) {
             val v = x[i]
@@ -188,7 +166,6 @@ object MathOps {
 
     // ─── Cross-entropy ──────────────────────────────────────────────
 
-    /** Средний cross-entropy по батчу. logits:(rows,classes), targets:(rows). */
     fun crossEntropy(logits: FloatArray, targets: IntArray, rows: Int, classes: Int): Float {
         var total = 0f
         for (r in 0 until rows) {
@@ -203,7 +180,6 @@ object MathOps {
         return total / rows
     }
 
-    /** Backward CE + softmax: dLogits = (softmax - onehot) / rows. */
     fun crossEntropyBackward(
         logits: FloatArray, targets: IntArray, dLogits: FloatArray,
         rows: Int, classes: Int
@@ -224,30 +200,76 @@ object MathOps {
         }
     }
 
+    // ─── Cross-entropy с маской (для SFT-диалога) ──────────────────
+    // mask[t] != 0 — учитываем токен t в лоссе; 0 — игнорируем.
+    // Используется при обучении на парах "вопрос → ответ": модель учится
+    // генерировать ОТВЕТ Lumy, а не повторять реплики пользователя.
+
+    fun crossEntropyMasked(
+        logits: FloatArray, targets: IntArray, mask: FloatArray,
+        rows: Int, classes: Int
+    ): Float {
+        var total = 0f
+        var count = 0f
+        for (r in 0 until rows) {
+            if (mask[r] == 0f) continue
+            val off = r * classes
+            var maxV = -Float.MAX_VALUE
+            for (c in 0 until classes) if (logits[off + c] > maxV) maxV = logits[off + c]
+            var sum = 0f
+            for (c in 0 until classes) sum += exp((logits[off + c] - maxV).toDouble()).toFloat()
+            val logSum = maxV + ln(sum.toDouble()).toFloat()
+            total += (logSum - logits[off + targets[r]]) * mask[r]
+            count += mask[r]
+        }
+        return if (count > 0f) total / count else 0f
+    }
+
+    fun crossEntropyBackwardMasked(
+        logits: FloatArray, targets: IntArray, mask: FloatArray,
+        dLogits: FloatArray, rows: Int, classes: Int
+    ) {
+        var count = 0f
+        for (r in 0 until rows) count += mask[r]
+        if (count == 0f) { java.util.Arrays.fill(dLogits, 0f); return }
+        val invCount = 1f / count
+        for (r in 0 until rows) {
+            val off = r * classes
+            val m = mask[r] * invCount
+            if (m == 0f) {
+                java.util.Arrays.fill(dLogits, off, off + classes, 0f)
+                continue
+            }
+            var maxV = -Float.MAX_VALUE
+            for (c in 0 until classes) if (logits[off + c] > maxV) maxV = logits[off + c]
+            var sum = 0f
+            for (c in 0 until classes) sum += exp((logits[off + c] - maxV).toDouble()).toFloat()
+            val inv = 1f / sum
+            for (c in 0 until classes) {
+                val p = exp((logits[off + c] - maxV).toDouble()).toFloat() * inv
+                val t = if (c == targets[r]) 1f else 0f
+                dLogits[off + c] = (p - t) * m
+            }
+        }
+    }
+
     // ─── Инициализация ──────────────────────────────────────────────
 
-    /** Xavier-uniform: U(-√(6/(fanIn+fanOut)), √(6/(fanIn+fanOut))). */
     fun xavierUniform(n: Int, fanIn: Int, fanOut: Int, rand: Random): FloatArray {
         val limit = sqrt(6f / (fanIn + fanOut))
         return FloatArray(n) { ((rand.nextFloat() * 2f - 1f) * limit) }
     }
 
-    /** Нормальная инициализация N(0, sigma). */
     fun normal(n: Int, sigma: Float, rand: Random): FloatArray {
         val arr = FloatArray(n)
         for (i in 0 until n) arr[i] = (rand.nextGaussian() * sigma).toFloat()
         return arr
     }
 
-    /** Нули. */
     fun zeros(n: Int): FloatArray = FloatArray(n)
 
     // ─── Градиентный клиппинг ───────────────────────────────────────
 
-    /**
-     * Clip-by-global-norm. Модифицирует массивы in-place.
-     * Возвращает норму до клиппинга (для логов).
-     */
     fun clipGradNorm(grads: List<FloatArray>, maxNorm: Float): Float {
         var total = 0.0
         for (g in grads) for (v in g) total += (v * v).toDouble()

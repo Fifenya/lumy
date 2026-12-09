@@ -14,7 +14,10 @@ data class ExtraState(
     val modelName: String = "Lumy",
 
     // обучение в диалоге
-    val learnOnline: Boolean = true,
+    // ВАЖНО: по умолчанию false. Онлайн-обучение на собственных ответах модели
+    // ведёт к model collapse: модель закрепляет свою же глупость. Основное
+    // обучение диалогу идёт через "Научить" и batch SFT по dialogs_sft/.
+    val learnOnline: Boolean = false,
     val learnSteps: Int = 2,
     val learnLr: Float = 5e-5f,
     val teachSteps: Int = 12,

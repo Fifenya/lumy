@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
-import kotlin.math.roundToInt
+import kotlin.math.min
 
 /** События во время генерации. */
 sealed class GenEvent {
@@ -24,7 +24,7 @@ data class GenStats(
     val generatedTokens: Int,
     val elapsedMs: Long,
     val tps: Float,
-    val stopReason: String,     // "stop-seq" / "max-tokens" / "eos" / "cancelled"
+    val stopReason: String,
     val modelTag: String,
     val temperature: Float
 )
@@ -32,7 +32,6 @@ data class GenStats(
 object InferenceEngine {
 
     private const val TAG = "LumyInfer"
-
     private val mutex = Mutex()
 
     @Volatile private var micro: LumyMicro? = null
@@ -62,25 +61,20 @@ object InferenceEngine {
         micro = null; tokenizer = null; loadedPath = null; adam = null
     }
 
-    // ─── v0.3: обучение прямо в диалоге ───────────────────────────
-    // Вызывать только под Brain.lock: forward/backward держат кэш в самой модели.
-
     val paramCount: Int get() = micro?.paramCount() ?: 0
     val vocabSize: Int get() = tokenizer?.vocabSize ?: 0
     val trainedSteps: Long get() = micro?.trainedSteps ?: 0L
 
-    /** Текущая модель и токенизатор — для упаковки в .lumy. */
     fun parts(): Pair<LumyMicro, Tokenizer>? {
         val m = micro ?: return null
         val t = tokenizer ?: return null
         return m to t
     }
 
-    /**
-     * Несколько шагов Adam на одном тексте. [eos] = true — дописать EOS,
-     * чтобы модель училась заканчивать ответ (для пар «вопрос → ответ»).
-     * Возвращает loss последнего шага или null, если модель не загружена.
-     */
+    // ─── ОБУЧЕНИЕ: ЗНАНИЯ (Википедия, корпус) ─────────────────────
+    // Без маски, на всём тексте. EOS добавляем только если текст — цельный
+    // «ответ» (для знаний обычно не нужен, eos=false).
+
     fun learnOn(text: String, steps: Int, lr: Float, eos: Boolean): Float? {
         val m = micro ?: return null
         val tk = tokenizer ?: return null
@@ -102,7 +96,61 @@ object InferenceEngine {
         return last
     }
 
-    /** Атомарно сохраняет текущие веса и словарь (файл «живой» модели). */
+    // ─── ОБУЧЕНИЕ: ДИАЛОГ (SFT, Пользователь:/Lumy:) ──────────────
+    /**
+     * SFT-шаг на паре «вопрос → ответ» с маской лосса.
+     *
+     * Строит последовательность:  [BOS] + promptIds + answerIds + [EOS]
+     * Маска = 0 на токенах промпта (BOS + "Пользователь: …\nLumy: "),
+     * маска = 1 на токенах ответа и EOS.
+     *
+     * Так модель учится отвечать, а не продолжать реплику пользователя.
+     */
+    fun learnOnSft(prompt: String, answer: String, steps: Int, lr: Float): Float? {
+        val m = micro ?: return null
+        val tk = tokenizer ?: return null
+        if (prompt.isBlank() || answer.isBlank()) return null
+
+        // Собираем полную последовательность и запоминаем, где начинается ответ
+        val promptStr = "Пользователь: $prompt\nLumy: "
+        val answerStr = "$answer"
+        val promptIds = tk.encodeRaw(promptStr)
+        val answerIds = tk.encodeRaw(answerStr)
+
+        val full = IntArray(1 + promptIds.size + answerIds.size + 1)
+        full[0] = tk.bosId
+        System.arraycopy(promptIds, 0, full, 1, promptIds.size)
+        System.arraycopy(answerIds, 0, full, 1 + promptIds.size, answerIds.size)
+        full[full.size - 1] = tk.eosId
+
+        // targets[j] = full[j + 1]. Первый таргет, относящийся к ответу:
+        // targets[promptIds.size] = full[promptIds.size + 1] = первый символ ответа.
+        val answerStartTarget = promptIds.size
+        val totalTargets = full.size - 1
+        val window = min(totalTargets, m.maxSeq)
+        if (window <= 0) return null
+        val start = totalTargets - window
+
+        val inputs = IntArray(window) { full[start + it] }
+        val targets = IntArray(window) { full[start + it + 1] }
+        val mask = FloatArray(window) { j -> if (start + j >= answerStartTarget) 1f else 0f }
+
+        var anyAnswer = false
+        for (v in mask) if (v > 0f) { anyAnswer = true; break }
+        if (!anyAnswer) return null
+
+        val opt = adam ?: Adam(m.params, lr = lr, weightDecay = 0f).also { adam = it }
+        opt.setLearningRate(lr)
+        var last = 0f
+        repeat(steps.coerceIn(1, 60)) {
+            m.zeroGrad()
+            last = m.computeLossAndGradMasked(inputs, targets, mask)
+            opt.step(m.grads, 1.0f)
+            m.trainedSteps = m.trainedSteps + 1
+        }
+        return last
+    }
+
     fun saveLive(bin: File, vocab: File): Boolean {
         val m = micro ?: return false
         val tk = tokenizer ?: return false
@@ -117,15 +165,6 @@ object InferenceEngine {
         }.isSuccess
     }
 
-    /**
-     * Собирает промпт из истории диалога в формате:
-     *   Пользователь: <msg>
-     *   Lumy: <reply>
-     *   Пользователь: <msg>
-     *   Lumy: 
-     *
-     * Обрезает с начала, если промпт длиннее maxPromptChars.
-     */
     fun buildPrompt(history: List<Pair<String, Boolean>>, maxPromptChars: Int): String {
         val sb = StringBuilder()
         for ((text, fromUser) in history) {
@@ -138,7 +177,6 @@ object InferenceEngine {
 
         var prompt = sb.toString()
         if (prompt.length > maxPromptChars) {
-            // обрезаем с начала, оставляя 40 символов запаса, чтобы не разрезать посреди фразы
             val cut = prompt.length - maxPromptChars
             val cutPoint = prompt.indexOf('\n', cut).let { if (it >= 0) it + 1 else cut }
             prompt = prompt.substring(cutPoint)
@@ -146,10 +184,6 @@ object InferenceEngine {
         return prompt
     }
 
-    /**
-     * Стримит ответ. Стоп по [stopSequences], по EOS, по maxTokens.
-     * Возвращает поток GenEvent: сначала чанки, в конце Done со статистикой.
-     */
     fun generateMicro(
         prompt: String,
         settings: GenSettings,
@@ -179,9 +213,7 @@ object InferenceEngine {
             seed = seed
         )
 
-        // Собираем текст и проверяем stop-sequences по мере вывода
         val full = StringBuilder()
-        var stopped = false
         var stopReason = "max-tokens"
 
         outer@ for (id in outTokens) {
@@ -194,28 +226,13 @@ object InferenceEngine {
             full.append(ch)
             emit(GenEvent.Chunk(ch))
 
-            // проверяем стоп-секвенсы
             val current = full.toString()
             for (seq in stopSequences) {
                 if (current.contains(seq)) {
-                    // обрезаем до начала стопа
-                    val cut = current.indexOf(seq)
-                    val trimmed = current.substring(0, cut).trimEnd()
-                    // отдаём оставшийся хвост? Нет — просто помечаем стоп
-                    // Всё что уже отдали — отдали. Отрезать из потока нельзя.
-                    // Поэтому логика: смотрим, не в стопе ли уже начало.
-                    // Если startIndex >0 — мы уже отдали часть, но это ок,
-                    // т.к. "Пользователь:" вряд ли окажется в середине ответа.
-                    stopped = true
                     stopReason = "stop-seq"
                     break@outer
                 }
             }
-
-            // отдаём «упреждающий» обрез: если текущий хвост совпадает с началом любого стопа
-            // (это нужно, чтобы не отдать "Пользовател" без ": ")
-            // реализовано просто: не отдаём символы, если они могут стать началом стопа.
-            // Для простоты оставляем как есть — start-of-stop редкий случай.
         }
 
         val text = full.toString().trimEnd()

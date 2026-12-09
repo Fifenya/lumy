@@ -20,6 +20,7 @@ import com.lumy.data.Settings
 import com.lumy.nn.Adam
 import com.lumy.nn.LrScheduler
 import com.lumy.nn.LumyMicro
+import com.lumy.nn.MathOps
 import com.lumy.nn.Tokenizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +40,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Random
+import kotlin.math.min
 
 enum class TrainingPhase { IDLE, LOADING, TRAINING, VALIDATING, EARLY_STOP, ERROR }
 
@@ -77,7 +79,7 @@ data class TrainingState(
     val resumedFromCheckpoint: Boolean = false,
     val resumeReason: String = "",
     val earlyStopCounter: Int = 0,
-    val mode: String = "pretrain" // ДОБАВЛЕНО: pretrain или sft
+    val mode: String = "pretrain"
 )
 
 class TrainingService : Service() {
@@ -111,17 +113,17 @@ class TrainingService : Service() {
 
     private fun startTraining(intent: Intent?) {
         if (job?.isActive == true) return
-        
+
         val mode = intent?.getStringExtra(EXTRA_MODE) ?: "pretrain"
         val baseCkptPath = intent?.getStringExtra(EXTRA_CKPT)
-        
+
         startForeground(NOTIF_ID, buildNotification(_state.value))
         applyWakeLockPolicy()
 
         _state.value = _state.value.copy(
             running = true,
             phase = TrainingPhase.LOADING,
-            message = "готовим корпус ($mode)…",
+            message = "готовим ($mode)…",
             trace = "",
             saveError = "",
             earlyStopCounter = 0,
@@ -133,152 +135,233 @@ class TrainingService : Service() {
         job = s.launch {
             var logger: TrainingLogger? = null
             try {
-                // ─── 1. Корпус + split ─────────────────────────
                 val ts = Settings.state.value.train
-                
-                val corpusData = withContext(Dispatchers.IO) {
-                    // Для SFT токенизатор берем из БАЗОВОГО корпуса, чтобы Vocab совпал
-                    val tokenizerBaseText = if (mode == "sft") Corpus.load(applicationContext) else ""
-                    val tk = if (mode == "sft") {
-                        Tokenizer.build(tokenizerBaseText)
-                    } else {
-                        Tokenizer.build(Corpus.load(applicationContext))
-                    }
-                
-                    // Текст для обучения берем в зависимости от режима
-                    val fullText = if (mode == "sft") {
-                        Corpus.loadSft(applicationContext)
-                    } else {
-                        Corpus.load(applicationContext)
-                    }
-                    
-                    require(fullText.isNotEmpty()) { "корпус пуст" }
-                
-                    val (trainText, valText) = Corpus.split(fullText, ts.valSplitPercent)
-                
-                    val trainTokens = tk.encodeRaw(trainText)
-                    val valTokens = if (valText.isNotEmpty()) tk.encodeRaw(valText) else IntArray(0)
-                
-                    val info = Corpus.info(applicationContext)
-                    CorpusData(tk, trainTokens, valTokens, info, trainText.length, valText.length)
-                }
-
-                val tokenizer = corpusData.tokenizer
-                val trainTokens = corpusData.trainTokens
-                val valTokens = corpusData.valTokens
-                val info = corpusData.info
-
-                Log.i(TAG, "mode=$mode corpus: train=${trainTokens.size} val=${valTokens.size} vocab=${tokenizer.vocabSize}")
-
-                // ─── 2. Модель ────────────────────────────────
+                val loc = Checkpoints.locate(applicationContext, Checkpoints.TYPE_LLM)
                 val seqLen = ts.seqLen
                 val maxSeq = maxOf(ts.seqLen, 128)
+                val rng = Random(42L)
 
-                val loc = Checkpoints.locate(applicationContext, Checkpoints.TYPE_LLM)
-                
-                // Имя файла зависит от режима
-                val fileName = if (mode == "sft") "lumy_sft.bin" else "lumy_base.bin"
-                val ckptFile = File(loc.dir, fileName)
-                
-                // Для SFT не перезаписываем базовый best, создаем свой
-                val bestFile = File(ckptFile.parentFile, ckptFile.nameWithoutExtension + ".best.bin")
-                val logFile = Checkpoints.logFileFor(ckptFile)
-
-                logger = TrainingLogger(logFile).also { it.open() }
-
-                // ─── 3. Resume или с нуля ────────────────────
-                val loaded = withContext(Dispatchers.IO) {
-                    if (mode == "sft" && baseCkptPath != null) {
-                        // В SFT грузим веса из базы
-                        val baseFile = File(baseCkptPath)
-                        if (baseFile.exists()) runCatching { LumyMicro.loadFrom(baseFile) }.getOrNull() else null
-                    } else if (mode == "pretrain" && ckptFile.exists()) {
-                        // В pretrain грузим свой последний чекпойнт
-                        runCatching { LumyMicro.loadFrom(ckptFile) }.getOrNull()
-                    } else null
-                }
-
+                // ─── Общие переменные (заполняются в одной из веток) ───
+                val tokenizer: Tokenizer
                 val model: LumyMicro
                 val resumed: Boolean
                 val resumeReason: String
                 val resumeStep: Long
                 val resumeBest: Float
                 val resumeBestVal: Float
+                val trainBatchProvider: () -> TrainBatch
+                val valLossProvider: () -> Float
+                var trainCharsCount = 0
+                var valCharsCount = 0
+                var trainItemsLabel = ""
+                var valItemsLabel = ""
 
-                if (loaded == null) {
-                    model = LumyMicro(
-                        vocabSize = tokenizer.vocabSize,
-                        dModel = ts.dModel,
-                        nHeads = ts.nHeads,
-                        nLayers = ts.nLayers,
-                        dFF = ts.dModel * 4,
-                        maxSeq = maxSeq
-                    )
-                    resumed = false
-                    resumeReason = if (mode == "sft") "нет базовой модели" else "нет чекпойнта"
-                    resumeStep = 0L
-                    resumeBest = Float.MAX_VALUE
-                    resumeBestVal = Float.MAX_VALUE
-                } else {
-                    val vocabMatches = loaded.vocabSize == tokenizer.vocabSize
-                    val archMatches = loaded.dModel == ts.dModel &&
-                            loaded.nHeads == ts.nHeads &&
-                            loaded.nLayers == ts.nLayers &&
-                            loaded.maxSeq == maxSeq
-                    if (vocabMatches && archMatches) {
-                        model = loaded
-                        if (mode == "sft") {
-                            // SFT всегда начинается с шага 0, даже если база была обучена
-                            resumed = false
-                            resumeReason = "SFT от базы"
-                            resumeStep = 0L
-                            resumeBest = Float.MAX_VALUE
-                            resumeBestVal = Float.MAX_VALUE
-                        } else {
-                            resumed = true
-                            resumeReason = "совместим"
-                            resumeStep = loaded.trainedSteps
-                            resumeBest = loaded.trainedBestLoss
-                            resumeBestVal = loaded.trainedBestValLoss
-                        }
+                if (mode == "sft") {
+                    // ═══════════════════════════════════════════════════
+                    // SFT: учимся диалогу на парах Пользователь:/Lumy:
+                    // ═══════════════════════════════════════════════════
+                    require(!baseCkptPath.isNullOrBlank()) {
+                        "SFT требует путь к базовой модели (EXTRA_CKPT)"
+                    }
+                    val baseFile = File(baseCkptPath)
+                    require(baseFile.exists()) { "базовая модель не найдена: $baseCkptPath" }
+                    val baseVocabFile = File(baseFile.parentFile, baseFile.nameWithoutExtension + ".vocab")
+                    require(baseVocabFile.exists()) { "рядом с базовой моделью нет .vocab: ${baseVocabFile.name}" }
+
+                    // Токенизатор берём из БАЗЫ — гарантия совпадения vocab
+                    tokenizer = withContext(Dispatchers.IO) { Tokenizer.loadFrom(baseVocabFile) }
+
+                    // Пары из dialogs_sft/
+                    val sftText = withContext(Dispatchers.IO) { Corpus.loadSft(applicationContext) }
+                    require(sftText.isNotBlank()) {
+                        "dialogs_sft/ пуст — нечего обучать. Положи .txt с парами Пользователь:/Lumy:"
+                    }
+                    val allPairs = parseSftPairs(sftText)
+                    require(allPairs.isNotEmpty()) {
+                        "не удалось распарсить ни одной пары Пользователь:/Lumy: в dialogs_sft/"
+                    }
+
+                    val (trainPairs, valPairs) = splitPairs(allPairs, ts.valSplitPercent, rng)
+                    trainItemsLabel = "SFT train pairs=${trainPairs.size}"
+                    valItemsLabel = "val pairs=${valPairs.size}"
+
+                    // Пробуем продолжить прежний SFT-чекпойнт, если он есть и совместим
+                    val sftCkpt = File(loc.dir, "lumy_sft.bin")
+                    val sftResume: LumyMicro? = withContext(Dispatchers.IO) {
+                        if (sftCkpt.exists()) {
+                            runCatching {
+                                val m = LumyMicro.loadFrom(sftCkpt)
+                                if (m.vocabSize == tokenizer.vocabSize &&
+                                    m.dModel == ts.dModel &&
+                                    m.nHeads == ts.nHeads &&
+                                    m.nLayers == ts.nLayers &&
+                                    m.maxSeq == maxSeq
+                                ) m else null
+                            }.getOrNull()
+                        } else null
+                    }
+
+                    if (sftResume != null) {
+                        model = sftResume
+                        resumed = true
+                        resumeReason = "продолжаем SFT"
+                        resumeStep = sftResume.trainedSteps
+                        resumeBest = sftResume.trainedBestLoss
+                        resumeBestVal = sftResume.trainedBestValLoss
                     } else {
-                        model = LumyMicro(
-                            vocabSize = tokenizer.vocabSize,
-                            dModel = ts.dModel,
-                            nHeads = ts.nHeads,
-                            nLayers = ts.nLayers,
-                            dFF = ts.dModel * 4,
-                            maxSeq = maxSeq
-                        )
+                        model = withContext(Dispatchers.IO) { LumyMicro.loadFrom(baseFile) }
                         resumed = false
-                        resumeReason = "несовместима архитектура или vocab"
+                        resumeReason = "SFT от базы ${baseFile.name}"
                         resumeStep = 0L
                         resumeBest = Float.MAX_VALUE
                         resumeBestVal = Float.MAX_VALUE
                     }
+
+                    trainCharsCount = trainPairs.sumOf { it.first.length + it.second.length }
+                    valCharsCount = valPairs.sumOf { it.first.length + it.second.length }
+
+                    trainBatchProvider = {
+                        var attempts = 0
+                        var ex: SftExample? = null
+                        while (ex == null && attempts < 8) {
+                            val (q, a) = trainPairs[rng.nextInt(trainPairs.size)]
+                            ex = buildSftExample(tokenizer, q, a, maxSeq)
+                            attempts++
+                        }
+                        val chosen = ex
+                            ?: throw IllegalStateException(
+                                "не удалось построить SFT-пример: все пары длиннее maxSeq=$maxSeq?"
+                            )
+                        TrainBatch(chosen.inputs, chosen.targets, chosen.mask)
+                    }
+
+                    valLossProvider = {
+                        if (valPairs.isEmpty()) Float.NaN
+                        else {
+                            var sum = 0f
+                            var n = 0
+                            for ((q, a) in valPairs) {
+                                val ex = buildSftExample(tokenizer, q, a, maxSeq) ?: continue
+                                val logits = model.forward(ex.inputs)
+                                sum += MathOps.crossEntropyMasked(
+                                    logits, ex.targets, ex.mask, ex.inputs.size, model.vocabSize
+                                )
+                                n++
+                            }
+                            if (n > 0) sum / n else Float.NaN
+                        }
+                    }
+
+                    Log.i(TAG, "SFT: train=${trainPairs.size} val=${valPairs.size} vocab=${tokenizer.vocabSize}")
+                } else {
+                    // ═══════════════════════════════════════════════════
+                    // PRETRAIN: как раньше, окно из корпуса
+                    // ═══════════════════════════════════════════════════
+                    val corpusData = withContext(Dispatchers.IO) {
+                        val fullText = Corpus.load(applicationContext)
+                        require(fullText.isNotEmpty()) { "корпус пуст" }
+                        val tk = Tokenizer.build(fullText)
+                        val (trainText, valText) = Corpus.split(fullText, ts.valSplitPercent)
+                        val trainTokens = tk.encodeRaw(trainText)
+                        val valTokens = if (valText.isNotEmpty()) tk.encodeRaw(valText) else IntArray(0)
+                        val info = Corpus.info(applicationContext)
+                        PretrainData(tk, trainTokens, valTokens, info, trainText.length, valText.length)
+                    }
+
+                    tokenizer = corpusData.tokenizer
+                    trainCharsCount = corpusData.trainChars
+                    valCharsCount = corpusData.valChars
+                    trainItemsLabel = "train tokens=${corpusData.trainTokens.size}"
+                    valItemsLabel = "val tokens=${corpusData.valTokens.size}"
+
+                    val ckptFile = File(loc.dir, "lumy_base.bin")
+                    val loaded = withContext(Dispatchers.IO) {
+                        if (ckptFile.exists()) runCatching { LumyMicro.loadFrom(ckptFile) }.getOrNull() else null
+                    }
+
+                    if (loaded != null) {
+                        val vocabMatches = loaded.vocabSize == tokenizer.vocabSize
+                        val archMatches = loaded.dModel == ts.dModel &&
+                                loaded.nHeads == ts.nHeads &&
+                                loaded.nLayers == ts.nLayers &&
+                                loaded.maxSeq == maxSeq
+                        if (vocabMatches && archMatches) {
+                            model = loaded
+                            resumed = true
+                            resumeReason = "совместим с lumy_base.bin"
+                            resumeStep = loaded.trainedSteps
+                            resumeBest = loaded.trainedBestLoss
+                            resumeBestVal = loaded.trainedBestValLoss
+                        } else {
+                            model = newLumyMicro(tokenizer.vocabSize, ts, maxSeq)
+                            resumed = false
+                            resumeReason = "несовместима архитектура или vocab"
+                            resumeStep = 0L
+                            resumeBest = Float.MAX_VALUE
+                            resumeBestVal = Float.MAX_VALUE
+                        }
+                    } else {
+                        model = newLumyMicro(tokenizer.vocabSize, ts, maxSeq)
+                        resumed = false
+                        resumeReason = "нет чекпойнта"
+                        resumeStep = 0L
+                        resumeBest = Float.MAX_VALUE
+                        resumeBestVal = Float.MAX_VALUE
+                    }
+
+                    val trainTokens = corpusData.trainTokens
+                    val valTokens = corpusData.valTokens
+                    val window = seqLen
+                    val maxStart = trainTokens.size - window - 1
+                    require(maxStart >= 1) {
+                        "корпус слишком короткий: tokens=${trainTokens.size}, нужно ≥ ${window + 2}"
+                    }
+
+                    trainBatchProvider = {
+                        val start = rng.nextInt(maxStart)
+                        val inputs = trainTokens.copyOfRange(start, start + window)
+                        val targets = trainTokens.copyOfRange(start + 1, start + window + 1)
+                        TrainBatch(inputs, targets, null)
+                    }
+
+                    valLossProvider = {
+                        if (valTokens.isEmpty()) Float.NaN
+                        else model.evalLoss(valTokens, seqLen, maxWindows = 8, rng = rng)
+                    }
+
+                    Log.i(TAG, "pretrain: train=${trainTokens.size} val=${valTokens.size} vocab=${tokenizer.vocabSize}")
                 }
+
+                // ═══════════════════════════════════════════════════
+                // ФАЙЛЫ
+                // ═══════════════════════════════════════════════════
+                val ckptFile = File(loc.dir, if (mode == "sft") "lumy_sft.bin" else "lumy_base.bin")
+                val bestFile = File(ckptFile.parentFile, ckptFile.nameWithoutExtension + ".best.bin")
+                val logFile = Checkpoints.logFileFor(ckptFile)
+                logger = TrainingLogger(logFile).also { it.open() }
+
+                val info = withContext(Dispatchers.IO) { Corpus.info(applicationContext) }
 
                 logger.header(
                     modelLine = "Model: ${ckptFile.name} (Mode: $mode)",
                     trainLine = "Params: ${model.paramCount()} · vocab: ${tokenizer.vocabSize} · " +
                             "dModel: ${ts.dModel} · heads: ${ts.nHeads} · layers: ${ts.nLayers} · seq: $seqLen",
-                    corpusLine = "Corpus: ${info.chars} chars from ${info.totalFiles} files " +
-                            "(train: ${trainTokens.size}, val: ${valTokens.size}, split: ${"%.0f".format(ts.valSplitPercent * 100)}%)",
+                    corpusLine = if (mode == "sft")
+                        "SFT: $trainItemsLabel, $valItemsLabel (split ${"%.0f".format(ts.valSplitPercent * 100)}%)"
+                    else
+                        "Corpus: ${info.chars} chars from ${info.totalFiles} files ($trainItemsLabel, $valItemsLabel)",
                     saveDir = loc.dir.absolutePath
                 )
-                
                 if (resumed) {
-                    logger.event("RESUMED at step=$resumeStep best=${"%.4f".format(resumeBest)} bestVal=${"%.4f".format(resumeBestVal)}")
+                    logger.event("RESUMED step=$resumeStep best=${"%.4f".format(resumeBest)} bestVal=${"%.4f".format(resumeBestVal)}")
                 } else {
                     logger.event("FRESH START ($resumeReason)")
                 }
-                
-                // Для SFT используем маленький lr, чтобы не убить веса
+
+                // Для SFT lr меньше — не убить базовые знания
                 val effectiveLr = if (mode == "sft") 5e-5f else ts.learningRate
-                
                 logger.event("schedule=${ts.lrSchedule} lr=$effectiveLr warmup=${ts.warmupSteps} " +
                         "decay=${ts.lrDecaySteps} minFactor=${ts.lrMinFactor}")
-                logger.event("val: check=${ts.valCheckEvery} patience=${ts.earlyStopPatience} split=${ts.valSplitPercent}")
 
                 val optimizer = Adam(model.params, lr = effectiveLr, weightDecay = ts.weightDecay)
 
@@ -313,26 +396,20 @@ class TrainingService : Service() {
                     corpusFiles = info.totalFiles,
                     corpusChars = info.chars,
                     corpusExternalFiles = info.externalFileCount,
-                    trainChars = corpusData.trainChars,
-                    valChars = corpusData.valChars,
+                    trainChars = trainCharsCount,
+                    valChars = valCharsCount,
                     resumedFromCheckpoint = resumed,
                     resumeReason = resumeReason
                 )
 
-                // ─── 4. Цикл обучения ────────────────────────
+                // ═══════════════════════════════════════════════════
+                // ЦИКЛ (общий для обоих режимов)
+                // ═══════════════════════════════════════════════════
                 val t0 = System.currentTimeMillis()
                 var step = resumeStep
                 var best = resumeBest
                 var bestVal = resumeBestVal
                 var lossEma = 0f
-                val window = seqLen
-                val maxStart = trainTokens.size - window - 1
-                if (maxStart < 1) {
-                    throw IllegalStateException(
-                        "корпус слишком короткий: tokens=${trainTokens.size}, нужно ≥ ${window + 2}"
-                    )
-                }
-
                 val saveEvery = ts.saveEvery.toLong().coerceAtLeast(1L)
                 var lastTimerSaveMs = System.currentTimeMillis()
                 val timerSaveIntervalMs = 30_000L
@@ -340,15 +417,11 @@ class TrainingService : Service() {
                 val logEvery = 10L
                 var lastValStep = resumeStep
                 var earlyStopCounter = 0
-                val rng = Random(42L)
-
-                Log.i(TAG, "start: train=${trainTokens.size} val=${valTokens.size} window=$window resume=$resumeStep")
 
                 while (isActive) {
-                    // ── LR из scheduler ─────────────────────
                     val currentLr = LrScheduler.lrAt(
                         step = step,
-                        baseLr = effectiveLr, // Используем effectiveLr
+                        baseLr = effectiveLr,
                         warmupSteps = ts.warmupSteps,
                         decaySteps = ts.lrDecaySteps,
                         minFactor = ts.lrMinFactor,
@@ -356,13 +429,14 @@ class TrainingService : Service() {
                     )
                     optimizer.setLearningRate(currentLr)
 
-                    // ── Шаг обучения ────────────────────────
-                    val start = rng.nextInt(maxStart)
-                    val inputs = trainTokens.copyOfRange(start, start + window)
-                    val targets = trainTokens.copyOfRange(start + 1, start + window + 1)
-
+                    // ── Шаг обучения ──
+                    val batch = trainBatchProvider()
                     model.zeroGrad()
-                    val loss = model.computeLossAndGrad(inputs, targets)
+                    val loss = if (batch.mask != null) {
+                        model.computeLossAndGradMasked(batch.inputs, batch.targets, batch.mask)
+                    } else {
+                        model.computeLossAndGrad(batch.inputs, batch.targets)
+                    }
                     val gNorm = optimizer.step(model.grads, maxGradNorm = ts.gradClip)
 
                     step += 1
@@ -389,22 +463,19 @@ class TrainingService : Service() {
                         currentLr = currentLr
                     )
 
-                    // ── Лог ─────────────────────────────────
                     if (step - lastLogStep >= logEvery) {
                         lastLogStep = step
                         logger.step(step, loss, gNorm, rate, currentLr)
                     }
 
-                    // ── Валидация ───────────────────────────
-                    if (valTokens.isNotEmpty() && step - lastValStep >= ts.valCheckEvery) {
+                    // ── Валидация ──
+                    if (step - lastValStep >= ts.valCheckEvery) {
                         lastValStep = step
                         _state.value = _state.value.copy(
                             phase = TrainingPhase.VALIDATING,
                             message = "валидация…"
                         )
-                        val vLoss = withContext(Dispatchers.Default) {
-                            model.evalLoss(valTokens, seqLen, maxWindows = 8, rng = rng)
-                        }
+                        val vLoss = withContext(Dispatchers.Default) { valLossProvider() }
                         logger.event("VAL step=$step val_loss=${"%.4f".format(vLoss)}")
 
                         _state.value = _state.value.copy(
@@ -458,7 +529,7 @@ class TrainingService : Service() {
                         }
                     }
 
-                    // ── Автосейв ────────────────────────────
+                    // ── Автосейвы ──
                     if (step % saveEvery == 0L) {
                         model.trainedSteps = step
                         model.trainedBestLoss = best
@@ -539,6 +610,116 @@ class TrainingService : Service() {
             }
         }
     }
+
+    // ─── SFT-утилиты ────────────────────────────────────────────────
+
+    /** Один построенный пример: inputs/targets + маска (1 на токенах ответа Lumy). */
+    private data class SftExample(
+        val inputs: IntArray,
+        val targets: IntArray,
+        val mask: FloatArray
+    )
+
+    /** Данные для pretrain-ветки. */
+    private data class PretrainData(
+        val tokenizer: Tokenizer,
+        val trainTokens: IntArray,
+        val valTokens: IntArray,
+        val info: Corpus.Info,
+        val trainChars: Int,
+        val valChars: Int
+    )
+
+    /** Один батч для шага обучения. mask == null → pretrain (не маскируем). */
+    private data class TrainBatch(
+        val inputs: IntArray,
+        val targets: IntArray,
+        val mask: FloatArray?
+    )
+
+    private fun newLumyMicro(vocabSize: Int, ts: com.lumy.data.TrainSettings, maxSeq: Int): LumyMicro =
+        LumyMicro(
+            vocabSize = vocabSize,
+            dModel = ts.dModel,
+            nHeads = ts.nHeads,
+            nLayers = ts.nLayers,
+            dFF = ts.dModel * 4,
+            maxSeq = maxSeq
+        )
+
+    /** Пары "Пользователь: …\nLumy: …" из свободного текста dialogs_sft/. */
+    private fun parseSftPairs(text: String): List<Pair<String, String>> {
+        val re = Regex(
+            "(?:^|\\n)Пользователь:\\s*(.+?)\\nLumy:\\s*(.+?)(?=\\n(?:Пользователь:|\\z))",
+            RegexOption.DOT_MATCHES_ALL
+        )
+        return re.findAll(text).map { m ->
+            m.groupValues[1].trim() to m.groupValues[2].trim()
+        }.filter { it.first.isNotBlank() && it.second.isNotBlank() }.toList()
+    }
+
+    /** Случайно делит пары на train/val. */
+    private fun splitPairs(
+        pairs: List<Pair<String, String>>,
+        valFraction: Float,
+        rng: Random
+    ): Pair<List<Pair<String, String>>, List<Pair<String, String>>> {
+        if (pairs.size < 10 || valFraction <= 0f) return pairs to emptyList()
+        val indices = (0 until pairs.size).toMutableList()
+        for (i in indices.size - 1 downTo 1) {
+            val j = rng.nextInt(i + 1)
+            val tmp = indices[i]
+            indices[i] = indices[j]
+            indices[j] = tmp
+        }
+        val shuffled = indices.map { pairs[it] }
+        val valCount = (shuffled.size * valFraction).toInt().coerceAtLeast(1)
+        val train = shuffled.subList(0, shuffled.size - valCount)
+        val valid = shuffled.subList(shuffled.size - valCount, shuffled.size)
+        return train to valid
+    }
+
+    /**
+     * Строит один SFT-пример:
+     *   full  = [BOS] + encode("Пользователь: q\nLumy: ") + encode(a) + [EOS]
+     *   mask  = 0 на токенах промпта, 1 на токенах ответа + EOS
+     * Если ответ не влезает в maxSeq — обрезает слева (потеряется старый контекст).
+     * Возвращает null, если в окне не осталось ни одного токена ответа.
+     */
+    private fun buildSftExample(
+        tokenizer: Tokenizer,
+        q: String,
+        a: String,
+        maxSeq: Int
+    ): SftExample? {
+        val promptStr = "Пользователь: $q\nLumy: "
+        val promptIds = tokenizer.encodeRaw(promptStr)
+        val answerIds = tokenizer.encodeRaw(a)
+
+        val full = IntArray(1 + promptIds.size + answerIds.size + 1)
+        full[0] = tokenizer.bosId
+        System.arraycopy(promptIds, 0, full, 1, promptIds.size)
+        System.arraycopy(answerIds, 0, full, 1 + promptIds.size, answerIds.size)
+        full[full.size - 1] = tokenizer.eosId
+
+        // targets[j] = full[j+1]. answerStartTarget = индекс первого target, попадающего в ответ.
+        val answerStartTarget = promptIds.size
+        val totalTargets = full.size - 1
+        val window = min(totalTargets, maxSeq)
+        if (window <= 0) return null
+        val start = totalTargets - window
+
+        val inputs = IntArray(window) { full[start + it] }
+        val targets = IntArray(window) { full[start + it + 1] }
+        val mask = FloatArray(window) { j -> if (start + j >= answerStartTarget) 1f else 0f }
+
+        var anyAnswer = false
+        for (v in mask) if (v > 0f) { anyAnswer = true; break }
+        if (!anyAnswer) return null
+        return SftExample(inputs, targets, mask)
+    }
+
+    // ─── Ниже — без изменений ───────────────────────────────────────
 
     private fun estimateParamCount(vocabSize: Int, ts: com.lumy.data.TrainSettings): Int {
         val d = ts.dModel
@@ -761,15 +942,6 @@ class TrainingService : Service() {
             .notify(NOTIF_ID, buildNotification(state))
     }
 
-    private data class CorpusData(
-        val tokenizer: Tokenizer,
-        val trainTokens: IntArray,
-        val valTokens: IntArray,
-        val info: Corpus.Info,
-        val trainChars: Int,
-        val valChars: Int
-    )
-
     private object LiveModel {
         @Volatile var model: LumyMicro? = null
         @Volatile var tokenizer: Tokenizer? = null
@@ -793,7 +965,7 @@ class TrainingService : Service() {
         const val ACTION_STOP = "com.lumy.action.STOP"
         const val ACTION_SAVE_NOW = "com.lumy.action.SAVE_NOW"
         const val ACTION_SET_UNKILLABLE = "com.lumy.action.SET_UNKILLABLE"
-        
+
         const val EXTRA_UNKILLABLE = "unkillable"
         const val EXTRA_MODE = "mode"
         const val EXTRA_CKPT = "ckpt"
@@ -810,7 +982,7 @@ class TrainingService : Service() {
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_MODE, mode)
                 .putExtra(EXTRA_CKPT, ckptPath)
-                
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(i)
             else context.startService(i)
         }
